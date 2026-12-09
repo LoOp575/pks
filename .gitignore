@@ -1,0 +1,10 @@
+.cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.jsonl
+.env
+.vscode/
+.DS_Store
