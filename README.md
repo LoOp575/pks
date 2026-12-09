@@ -1,0 +1,107 @@
+# fp5m — tool trade crypto fixed 5 menit, acuan candle 1 hari
+
+Tool CLI: sinyal **LONG/SHORT/FLAT** untuk trade **fixed 5 menit** (masuk →
+tutup tepat 5 menit kemudian) di crypto (Binance spot/futures). Rumus
+acuannya diambil dari **[LoOp575/cyt](https://github.com/LoOp575/cyt)**
+(`backend/fokker_planck.py`) — Fokker–Planck 1D Itô yang dijalankan dari
+**candle 1 hari**; entry 5 menit-nya ditemukan oleh **trigger dari candle
+5 menit**. Sinyal hanya keluar kalau keduanya sejajar.
+
+> Research tool, bukan nasihat keuangan. Mapping OHLCV → (μ, D) tetap
+> heuristik — wajib backtest sebelum dipakai duit sungguhan.
+
+## Menjawab pertanyaan awal: "acuan 1 day, tradenya 5 menit — masuk akal?"
+
+**Langsung pakai rumus 1D sebagai pemicu entry 5m: TIDAK masuk akal.**
+Angkanya (model cyt dengan rumus rescale yang benar):
+
+```
+σ(t) = σ_d·√t        μ(t) = μ_d·t          (t dalam hari; 5 menit = 5/1440)
+```
+
+- Drift harian di-cap model di ±0.15·σ_d → edge per 5 menit
+  `μ_5m/σ_5m = 0.15·√(5/1440) ≈ 0.0088σ` → **P(naik 5m) ≈ 50,4%**, nyaris
+  koin. Diuji di `fp_core.py`: `edge_5m ≈ ±0.005σ`, `P_dir_5m ≈ 0.50`.
+- Biaya taker round-trip `2·(0.04% + 0.02%) = 0.12%`, sedangkan rata-rata
+  |gerak| per 5 menit ≈ `0.8·σ_5m` — untuk BTC (`σ_d≈2%` → `σ_5m≈0.12%`)
+  itu ≈ **0.096% < 0.12%** → *break-even win rate > 100%*, mustahil untung
+  bahkan dengan arah sempurna. Simbol dengan vol harian ≥4% (alt) atau
+  biaya maker baru mungkin lolos.
+
+**Sebagai filter arah/kualitas 1D + trigger 5m: MASUK AKAL** — pola klasik
+HTF-bias + LTF-trigger. Itu yang diimplementasikan:
+
+1. **Acuan 1D (rumus cyt)** → regime (Akumulasi/Condong Turun/Tail-risk/dll),
+   drift μ, difusi σ, P(1 hari ke atas), stabilitas arah, gate euforia.
+2. **Trigger 5M** → skew 20 bar, momentum 30 menit, RVOL (partisipasi),
+   taker-buy imbalance 1 jam, posisi harga terhadap VWAP-20.
+3. **Konsensus** → `P_final = 0.5·P_dir_1d + 0.5·P_trigger` harus ≥ 0.55
+   (LONG) / ≤ 0.45 (SHORT), searah dengan tone regime, plus semua gate.
+4. **Fixed 5 menit** → entry di open bar 5m berikutnya, exit di close bar
+   itu juga (tepat +5 menit). Tanpa TP/SL.
+
+## Cara pakai
+
+```bash
+# sinyal live sekarang (butuh internet ke Binance)
+python3 fp5m.py signal BTCUSDT
+python3 fp5m.py signal ETHUSDT --market futures
+
+# backtest walk-forward (tanpa lookahead: bias 1D dari candle tertutup saja,
+# trigger dari bar tertutup, entry bar berikutnya)
+python3 fp5m.py backtest BTCUSDT --days 14
+python3 fp5m.py backtest SOLUSDT --days 30 --market futures --fee 0.0002
+
+# offline (tanpa internet)
+python3 fp5m.py backtest --synthetic --days 7
+python3 fp5m.py selftest
+python3 main.py BTCUSDT 1d 30        # viewer data (lama, tetap ada)
+```
+
+Exit code: `0` ok (termasuk verdict FLAT), `2` data gagal.
+
+## Lapisan
+
+| File | Isi |
+|---|---|
+| `fp_core.py` | Rumus FP dari cyt (di-vendor): solver Chang–Cooper, estimasi μ/D, regime, **rescale 1D→5m**, `P_dir` |
+| `sig5m.py`  | Fitur trigger 5M, gerbang (config), konsensus ALPHA, laporan |
+| `fp5m.py`   | CLI: `signal` · `backtest` · `selftest` |
+| `data.py`   | Klines Binance asli: fallback host (com→vision→us, fapi), pagination 1000 bar, anti-lookahead |
+| `config.py` | Semua knob (lihat tabel bawah) |
+
+## Cara kerja backtest (jujur)
+
+- Bias 1D dihitung **sekali per hari** hanya dari candle harian yang sudah
+  **tertutup** (sama seperti yang bisa lo lihat waktu itu juga).
+- Entry = open bar 5m **setelah** bar sinyal; exit = close bar yang sama.
+- Win rate gross vs **net** (sudah dipotong `2·(FEE+SLIP)`) dilaporkan
+  terpisah, plus baseline *always-LONG* di periode yang sama sebagai pembanding.
+- Verdict otomatis: `MASUK AKAL` (net +) / `EDGE ADA tapi habis biaya` /
+  `TIDAK MASUK AKAL` (gross −), plus peringatan bila break-even > 100%.
+
+## Knob (`config.py`)
+
+| Konstanta | Default | Arti di tool ini |
+|---|---|---|
+| `WINDOW_1D` | 30 | jendela estimasi μ/D harian (ikut cyt) |
+| `ALPHA` | 0.5 | bobot blend: `P_final = ALPHA·P_dir_1d + (1−ALPHA)·P_trigger` |
+| `MIN_PUP` | 0.55 | ambang `P_final` (LONG ≥ 0.55 · SHORT ≤ 0.45) |
+| `MIN_SKEW` | 0.2 | skew 5m searah minimal |
+| `MIN_VOL_RATIO` | 1.5 | RVOL (3 bar vs 20 sebelumnya) minimal |
+| `MIN_BIAS_INSTAB` | 55 | maksimum ketidakstabilan arah 10 hari terakhir (0–100) |
+| `MAX_ORG_GROWTH` | 0.90 | `sat(unit_growth)` — jenuh = euforia/blow-off, batalkan |
+| `VWAP_PERIOD` | 20 | VWAP 5m — harga harus di sisi yang benar |
+| `ATR_PERIOD` | 14 | ATR 5m (konteks ukuran getaran di laporan) |
+| `BETA_DEFAULT` | — | bobot logistic trigger: `0.9·skew + 0.6·vol·sign(mom) + 0.5·bias + 0.3·taker` |
+| `FEE` / `SLIP` | 0.0004 / 0.0002 | satu sisi; round-trip = `2·(FEE+SLIP)` = 0.12% (override via `--fee/--slip`) |
+
+## Keterbatasan
+
+- Model cyt memakai anchor mean-reversion VWAP-20 (κ=0.03/hari): di tren
+  ekstrem, `P_dir_1d` bisa bergerak berlawanan arah tren — karena itu gerbang
+  **tone regime** (long/neutral/avoid/watch) ikut memblokir arah, dan
+  `P_dir_1d` hanya jadi *tilt* lemah, bukan keputusan tunggal.
+- Sudah diuji offline (`selftest`) tapi **belum** di-backtest data asli dari
+  mesin ini (jaringan sandbox tidak menembus Binance) — jalankan
+  `python3 fp5m.py backtest <SYMBOL> --days 30` di mesin lo sendiri.
