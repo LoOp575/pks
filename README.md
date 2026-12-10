@@ -65,6 +65,16 @@ python3 fp5m.py backtest BTCUSDT --days 60 --side long  --fee 0.0002 --slip 0.00
 python3 fp5m.py backtest BTCUSDT --days 60 --hold 30 --fee 0.0002 --slip 0.0001
 python3 fp5m.py backtest BTCUSDT --days 60 --hold 60 --fee 0.0002 --slip 0.0001
 
+# ── Dashboard analisis (web, stdlib only — tanpa pip install) ──────────────
+python3 dashboard.py --port 8080        # buka http://<ip-vps>:8080
+python3 dashboard.py --demo --port 8080 # paksa data sintetis (uji UI tanpa internet)
+python3 dashboard.py --selftest         # uji payload API
+
+# Isi dashboard: kartu sinyal (eksekusi manual) · chart 5m + VWAP-20 & chart 1d ·
+# panel bias 1D (regime/zona/gate) · panel trigger 5M · runner backtest inline.
+# Data: Binance public API gratis; bila live gagal → badge SYNTHETIC (data
+# simulasi berlabel, bukan harga asli — tidak pernah pura-pura live).
+
 # offline (tanpa internet)
 python3 fp5m.py backtest --synthetic --days 7
 python3 fp5m.py selftest

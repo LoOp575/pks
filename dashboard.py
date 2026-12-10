@@ -1,0 +1,353 @@
+"""dashboard.py — dashboard web sederhana untuk analisis fp5m (stdlib only).
+
+Cara jalan di VPS:
+    python3 dashboard.py --port 8080
+    buka http://<ip-vps>:8080   (atau ssh -L 8080:localhost:8080 vps)
+
+Endpoint:
+    GET /                        → dashboard.html
+    GET /api/overview?symbol&market&demo
+        → bias 1D + trigger 5M + kartu sinyal + candle 1D/5M (chart)
+    GET /api/backtest?symbol&days&market&hold&side&fee&slip&demo
+        → laporan backtest (teks) + statistik
+
+Data: Binance public API GRATIS (klines spot/futures) lewat data.py
+(fallback host binance.com → vision → us / fapi). Bila live gagal
+(jaringan/geo), otomatis pakai data sintetis dan DILABELI jujur
+"source: synthetic" di response & badge di UI — tidak pernah pura-pura live.
+
+Self-test: python3 dashboard.py --selftest
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import threading
+import time
+from dataclasses import asdict, is_dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import data as market_data
+import fp5m
+import sig5m as sg
+from fp_core import MIN_CANDLES, analyze_daily
+
+HTML_PATH = Path(__file__).with_name("dashboard.html")
+CACHE_TTL = 60.0          # detik cache overview (jangan hajar Binance tiap refresh)
+_FORCE_DEMO = False        # di-set oleh flag --demo
+MODEL_LOCK = threading.Lock()  # serialisasi baca/tulis global FEE/HOLD/ENTRY
+SYMBOL_RE = re.compile(r"^[A-Z0-9]{4,20}$")
+
+_cache: dict[str, tuple[float, dict]] = {}
+_cache_lock = threading.Lock()
+
+
+# ---------------------------------------------------------------------------#
+# Util
+# ---------------------------------------------------------------------------#
+
+def _jsonable(o):
+    if is_dataclass(o):
+        o = asdict(o)
+    if isinstance(o, dict):
+        return {k: _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v) for v in o]
+    if isinstance(o, float) and not math.isfinite(o):
+        return None  # inf/NaN tidak valid di JSON
+    return o
+
+
+def _q(qs: dict, name: str, default, cast=str, *, lo=None, hi=None, choices=None):
+    raw = qs.get(name, [default])[0]
+    try:
+        val = cast(raw)
+    except (TypeError, ValueError):
+        val = default
+    if choices and val not in choices:
+        val = default
+    if lo is not None and val < lo:
+        val = lo
+    if hi is not None and val > hi:
+        val = hi
+    return val
+
+
+def _symbol(qs: dict) -> str:
+    sym = str(qs.get("symbol", ["BTCUSDT"])[0]).upper()
+    return sym if SYMBOL_RE.match(sym) else "BTCUSDT"
+
+
+def _cached(key: str, fn):
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and time.time() - hit[0] < CACHE_TTL:
+            return hit[1]
+    val = fn()
+    with _cache_lock:
+        _cache[key] = (time.time(), val)
+    return val
+
+
+def _candle(c: dict) -> dict:
+    return {
+        "t": c["openTime"], "o": c["open"], "h": c["high"],
+        "l": c["low"], "c": c["close"], "v": c["volume"],
+    }
+
+
+# ---------------------------------------------------------------------------#
+# Data loading (live → fallback sintetis berlabel)
+# ---------------------------------------------------------------------------#
+
+def _load_overview(symbol: str, market: str, demo: bool):
+    """→ ((daily, bars5), source_label). Live dulu; gagal = sintetis berlabel."""
+    if demo or _FORCE_DEMO:
+        d, b = fp5m._synthetic_universe(7)
+        return (d, b), "synthetic (demo)"
+    try:
+        daily = market_data.fetch_klines(symbol, "1d", limit=150,
+                                         use_cache=False, market=market)
+        bars5 = market_data.fetch_klines(symbol, "5m", limit=1000,
+                                         use_cache=False, market=market)
+        if len(daily) >= MIN_CANDLES and len(bars5) >= sg.MIN_BARS_5M:
+            return (daily, bars5), "live"
+        reason = (f"data kurang: {len(daily)} candle 1D / {len(bars5)} bar 5M "
+                  f"(butuh {MIN_CANDLES}/{sg.MIN_BARS_5M})")
+    except Exception as exc:  # noqa: BLE001 — jaringan/geo/HTTP: jujur, bukan fatal
+        reason = str(exc)[:160]
+    d, b = fp5m._synthetic_universe(7)
+    return (d, b), f"synthetic (live gagal: {reason})"
+
+
+def _load_backtest(symbol: str, market: str, days: int, demo: bool):
+    if demo or _FORCE_DEMO:
+        return fp5m._synthetic_universe(days), "synthetic (demo)"
+    try:
+        now = int(time.time() * 1000)
+        start = now - days * 86_400_000
+        daily = market_data.fetch_klines(symbol, "1d", limit=150,
+                                         use_cache=False, market=market)
+        bars5 = market_data.fetch_klines_range(symbol, "5m", start, now,
+                                               market=market)
+        if len(daily) >= MIN_CANDLES and len(bars5) > 100:
+            return (daily, bars5), "live"
+        reason = f"data kurang ({len(bars5)} bar 5M)"
+    except Exception as exc:  # noqa: BLE001
+        reason = str(exc)[:160]
+    return fp5m._synthetic_universe(days), f"synthetic (live gagal: {reason})"
+
+
+# ---------------------------------------------------------------------------#
+# API payloads
+# ---------------------------------------------------------------------------#
+
+def build_overview(symbol: str, market: str, demo: bool) -> dict:
+    key = f"ov|{symbol}|{market}|{int(demo)}"
+    return _cached(key, lambda: _build_overview(symbol, market, demo))
+
+
+def _build_overview(symbol: str, market: str, demo: bool) -> dict:
+    (daily, bars5), source = _load_overview(symbol, market, demo)
+    # Waktu "sekarang": live = jam nyata; sintetis = bar terakhir (biar deadline masuk akal)
+    now_ms = (int(time.time() * 1000) if source == "live"
+              else bars5[-1]["closeTime"] + 1)
+
+    with MODEL_LOCK:
+        bias = analyze_daily(daily)
+        if bias is None:
+            return {"ok": False,
+                    "error": f"riwayat 1D kurang ({len(daily)} candle)"}
+        sig = sg.compute_signal(bias, bars5, now_ms=now_ms)
+
+    card = None
+    if sig.side != "FLAT":
+        card = {
+            "action": "BELI" if sig.side == "LONG" else "JUAL",
+            "side": sig.side,
+            "limit_price": sig.features.vwap20,
+            "cancel_price": sig.cancel_level,
+            "deadline_ms": sig.entry_ms + sg.PULLBACK_MAX_BARS * 300_000,
+            "hold_minutes": sg.HOLD_MINUTES,
+        }
+
+    return {
+        "ok": True,
+        "source": source,
+        "symbol": symbol,
+        "market": market,
+        "generatedAt": int(time.time() * 1000),
+        "nowMs": now_ms,
+        "bias": _jsonable(bias),
+        "trigger": sig.features.to_dict(),
+        "signal": {
+            "side": sig.side,
+            "reasons": sig.reasons,
+            "p_final": round(sig.p_final, 4),
+            "p_dir_1d": round(sig.p_dir_1d, 4),
+            "p_trigger_up": round(sig.p_trigger_up, 4),
+            "entry_price": sig.entry_price,
+            "entry_ms": sig.entry_ms,
+            "exit_ms": sig.exit_ms,
+            "cancel_level": sig.cancel_level,
+            "break_even_p": round(sig.break_even_p, 4),
+            "ev_est_pct": round(sig.ev_est_pct, 4),
+            "required_move_pct": round(sig.required_move_pct, 4),
+            "card": card,
+        },
+        "chart": {
+            "m5": [_candle(c) for c in bars5[-200:]],
+            "d1": [_candle(c) for c in daily[-150:]],
+        },
+        "stats": {"bars5": len(bars5), "daily": len(daily)},
+    }
+
+
+def build_backtest(symbol: str, market: str, days: int, hold: int,
+                   side: str, fee: float, slip: float, demo: bool) -> dict:
+    hold = max(5, (int(hold) // 5) * 5)  # floor ke kelipatan 5
+    (daily, bars5), source = _load_backtest(symbol, market, days, demo)
+
+    prev = (sg.FEE, sg.SLIP, sg.ROUND_TRIP_COST, sg.HOLD_MINUTES, sg.ENTRY_MODE)
+    try:
+        with MODEL_LOCK:
+            sg.FEE, sg.SLIP = fee, slip
+            sg.ROUND_TRIP_COST = 2.0 * (fee + slip)
+            sg.HOLD_MINUTES = hold
+            sg.ENTRY_MODE = "pullback"
+            r = fp5m.run_backtest(daily, bars5, symbol=symbol,
+                                  side_filter=side, hold_bars=hold // 5)
+            report = fp5m.format_backtest(r, market=market)
+            econ = _economics(bars5, hold)
+    finally:
+        with MODEL_LOCK:
+            (sg.FEE, sg.SLIP, sg.ROUND_TRIP_COST,
+             sg.HOLD_MINUTES, sg.ENTRY_MODE) = prev
+
+    if source != "live":
+        report = f"> data: {source}\n" + report
+    return {"ok": bool(r.get("ok")), "source": source,
+            "report": report, "stats": _jsonable(r), "economics": econ,
+            "error": r.get("reason")}
+
+
+def _economics(bars5: list[dict], hold: int) -> dict:
+    """Break-even win rate untuk durasi hold (σ_T = σ_5m·√(T/5m))."""
+    if len(bars5) <= 10:
+        return {}
+    rets = [math.log(bars5[i]["close"] / bars5[i - 1]["close"])
+            for i in range(1, len(bars5))]
+    m = sum(rets) / len(rets)
+    var = sum((x - m) ** 2 for x in rets) / max(len(rets) - 1, 1)
+    sig5 = math.sqrt(var)
+    sig_hold = sig5 * math.sqrt(hold / 5.0)
+    cost = sg.ROUND_TRIP_COST
+    be = 0.5 + cost / (2.0 * sg.K_ABS_MOVE * max(sig_hold, 1e-12))
+    return {
+        "sigma5mPct": round(sig5 * 100, 4),
+        "sigmaHoldPct": round(sig_hold * 100, 4),
+        "avgMovePct": round(sg.K_ABS_MOVE * sig_hold * 100, 4),
+        "costPct": round(cost * 100, 4),
+        "breakEvenP": round(be, 4),
+        "impossible": be > 1.0,
+    }
+
+
+# ---------------------------------------------------------------------------#
+# HTTP server
+# ---------------------------------------------------------------------------#
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "fp5m-dashboard/1.0"
+
+    def log_message(self, fmt, *args):  # quieter log
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, payload: dict, code: int = 200) -> None:
+        body = json.dumps(_jsonable(payload), ensure_ascii=False).encode()
+        self._send(code, body, "application/json; charset=utf-8")
+
+    def do_GET(self) -> None:  # noqa: N802
+        try:
+            url = urlparse(self.path)
+            qs = parse_qs(url.query)
+            if url.path in ("/", "/index.html"):
+                html = HTML_PATH.read_bytes()
+                self._send(200, html, "text/html; charset=utf-8")
+                return
+            if url.path == "/api/overview":
+                self._json(build_overview(
+                    _symbol(qs),
+                    _q(qs, "market", "spot", str, choices=["spot", "futures"]),
+                    _q(qs, "demo", 0, int) == 1,
+                ))
+                return
+            if url.path == "/api/backtest":
+                self._json(build_backtest(
+                    _symbol(qs),
+                    _q(qs, "market", "spot", str, choices=["spot", "futures"]),
+                    _q(qs, "days", 30, int, lo=5, hi=90),
+                    _q(qs, "hold", 5, int, lo=5, hi=60),  # di-floor ke kelipatan 5 di bawah
+                    _q(qs, "side", "both", str, choices=["both", "long", "short"]),
+                    _q(qs, "fee", 0.0002, float, lo=0.0, hi=0.002),
+                    _q(qs, "slip", 0.0001, float, lo=0.0, hi=0.002),
+                    _q(qs, "demo", 0, int) == 1,
+                ))
+                return
+            self._json({"ok": False, "error": "not found"}, 404)
+        except Exception as exc:  # noqa: BLE001 — jangan matiin server
+            self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Dashboard analisis fp5m (stdlib only)")
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--demo", action="store_true",
+                    help="paksa data sintetis (tanpa jaringan)")
+    ap.add_argument("--selftest", action="store_true",
+                    help="uji payload overview+backtest lalu keluar")
+    args = ap.parse_args(argv)
+
+    if args.selftest:
+        ov = build_overview("BTCUSDT", "spot", demo=True)
+        assert ov["ok"] and ov["signal"]["side"] in ("LONG", "SHORT", "FLAT"), ov
+        assert len(ov["chart"]["m5"]) > 100 and ov["bias"]["params"]["sigma_d"] > 0
+        bt = build_backtest("BTCUSDT", "spot", 7, 5, "both", 0.0002, 0.0001, True)
+        assert bt["ok"] and "VERDICT" in bt["report"], bt
+        assert bt["economics"]["breakEvenP"] > 0.5
+        print("dashboard selftest OK")
+        print(f"  overview: side={ov['signal']['side']} source={ov['source']}")
+        print(f"  backtest: {bt['stats'].get('n')} trade, "
+              f"break-even {bt['economics']['breakEvenP'] * 100:.1f}%")
+        return 0
+
+    if args.demo:
+        global _FORCE_DEMO
+        _FORCE_DEMO = True
+
+    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"fp5m dashboard → http://{args.host}:{args.port}")
+    print("  data: Binance public API (gratis) · fallback sintetis berlabel")
+    print("  Ctrl+C untuk berhenti")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nberhenti.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
