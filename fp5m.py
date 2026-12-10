@@ -10,6 +10,7 @@ Cara pakai:
   python3 fp5m.py signal  BTCUSDT --market futures --fee 0.0002
   python3 fp5m.py backtest BTCUSDT --days 14    # walk-forward, no lookahead
   python3 fp5m.py backtest BTCUSDT --entry chase # mode lama (kejar spike) buat A/B
+  python3 fp5m.py backtest BTCUSDT --hold 30   # hold fixed 30 menit (break-even turun)
   python3 fp5m.py backtest --synthetic --days 7 # uji pipeline tanpa internet
   python3 fp5m.py selftest                     # unit test offline semua layer
 
@@ -53,13 +54,23 @@ def _apply_options(args: argparse.Namespace) -> None:
         sg.SLIP = args.slip
     sg.ROUND_TRIP_COST = 2.0 * (sg.FEE + sg.SLIP)
     sg.ENTRY_MODE = args.entry
+    sg.HOLD_MINUTES = args.hold
 
 
 # ---------------------------------------------------------------------------#
 # signal — sinyal live
 # ---------------------------------------------------------------------------#
 
+def _valid_hold(args: argparse.Namespace) -> bool:
+    if args.hold < 5 or args.hold % 5 != 0:
+        print("--hold harus >= 5 dan kelipatan 5 (menit)", file=sys.stderr)
+        return False
+    return True
+
+
 def cmd_signal(args: argparse.Namespace) -> int:
+    if not _valid_hold(args):
+        return 2
     _apply_options(args)
     now = int(time.time() * 1000)
     try:
@@ -138,10 +149,11 @@ def run_backtest(
     *,
     symbol: str = "SYNTH",
     side_filter: str = "both",
+    hold_bars: int = 1,
 ) -> dict[str, Any]:
     """Walk-forward: bias 1D dihitung sekali per hari dari candle TERTUTUP saja;
     trigger dari bar tertutup; entry di open bar berikutnya; exit = close bar itu
-    (fixed 5 menit). Tidak ada lookahead."""
+    (fixed hold, default 5 menit). Tidak ada lookahead."""
     if len(daily) < MIN_CANDLES or len(bars5) < sg.MIN_BARS_5M + 2:
         return {"ok": False, "reason": "data kurang untuk backtest"}
 
@@ -171,10 +183,12 @@ def run_backtest(
             if len(window) < sg.MIN_BARS_5M:
                 continue
 
-            # baseline: selalu LONG di bar yang sama (kontrol)
-            e, x = bars5[i + 1]["open"], bars5[i + 1]["close"]
-            if e > 0:
-                baseline.append((x - e) / e)
+            # baseline: selalu LONG di bar yang sama (kontrol), hold sama
+            b_exit = i + hold_bars
+            if b_exit < len(bars5):
+                e, x = bars5[i + 1]["open"], bars5[b_exit]["close"]
+                if e > 0:
+                    baseline.append((x - e) / e)
 
             sig = sg.compute_signal(bias, window, now_ms=bars5[i]["closeTime"])
             if sig.side == "FLAT":
@@ -194,7 +208,10 @@ def run_backtest(
                     expired += 1
                     continue
 
-            e, x = bars5[trade_bar]["open"], bars5[trade_bar]["close"]
+            exit_bar = trade_bar + hold_bars - 1
+            if exit_bar >= len(bars5):
+                continue  # data habis sebelum hold selesai
+            e, x = bars5[trade_bar]["open"], bars5[exit_bar]["close"]
             if e <= 0:
                 continue
             gross = (x - e) / e if sig.side == "LONG" else (e - x) / e
@@ -213,6 +230,7 @@ def run_backtest(
     out["invalidated"] = invalidated
     out["pullback_mode"] = sg.ENTRY_MODE == "pullback"
     out["side_filter"] = side_filter
+    out["hold_minutes"] = hold_bars * 5
     return out
 
 
@@ -283,7 +301,7 @@ def format_backtest(r: dict[str, Any], *, market: str) -> str:
     L = ["=" * 64]
     side_s = "" if r.get("side_filter", "both") == "both" else \
         f" · side {r['side_filter'].upper()}"
-    L.append(f" BACKTEST FP5M · {r.get('symbol', '?')} · fixed 5 MENIT · {market}{side_s}")
+    L.append(f" BACKTEST FP5M · {r.get('symbol', '?')} · fixed {r.get('hold_minutes', 5)} MENIT · {market}{side_s}")
     L.append("=" * 64)
     if not r.get("ok"):
         L.append(f" gagal: {r.get('reason')}")
@@ -399,6 +417,8 @@ def _synthetic_universe(days: int, seed: int = 7) -> tuple[list[dict], list[dict
 
 
 def cmd_backtest(args: argparse.Namespace) -> int:
+    if not _valid_hold(args):
+        return 2
     _apply_options(args)
     now = int(time.time() * 1000)
     start = now - args.days * DAY_MS
@@ -420,7 +440,8 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         print(f"data gagal: {e}", file=sys.stderr)
         return 2
 
-    r = run_backtest(daily, bars5, symbol=args.symbol, side_filter=args.side)
+    r = run_backtest(daily, bars5, symbol=args.symbol, side_filter=args.side,
+                      hold_bars=sg.HOLD_MINUTES // 5)
     print(format_backtest(r, market=args.market))
 
     # Break-even win rate berdasar σ_5m empiris dari bar yang dipakai
@@ -432,13 +453,16 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         m = sum(rets) / len(rets)
         var = sum((x - m) ** 2 for x in rets) / max(len(rets) - 1, 1)
         sig5 = math.sqrt(var)
-        be = 0.5 + sg.ROUND_TRIP_COST / (2.0 * sg.K_ABS_MOVE * max(sig5, 1e-12))
-        avg_move = sg.K_ABS_MOVE * sig5 * 100.0
-        print(f" Ekonomi : σ_5m {sig5 * 100:.3f}% → rata-rata |gerak|/trade {avg_move:.3f}% "
-              f"vs biaya {sg.ROUND_TRIP_COST * 100:.3f}%")
+        hold_bars = sg.HOLD_MINUTES // 5
+        sig_hold = sig5 * math.sqrt(hold_bars)
+        be = 0.5 + sg.ROUND_TRIP_COST / (2.0 * sg.K_ABS_MOVE * max(sig_hold, 1e-12))
+        avg_move = sg.K_ABS_MOVE * sig_hold * 100.0
+        print(f" Ekonomi : σ_{sg.HOLD_MINUTES}m {sig_hold * 100:.3f}% → "
+              f"rata-rata |gerak|/trade {avg_move:.3f}% vs biaya {sg.ROUND_TRIP_COST * 100:.3f}%")
         if be > 1.0:
             print(f"           ⚠ break-even {be * 100:.1f}% > 100% — dengan biaya ini, "
-                  "fixed 5m pada simbol ini mustahil untung bahkan dengan arah sempurna.")
+                  f"hold {sg.HOLD_MINUTES}m pada simbol ini mustahil untung "
+                  "bahkan dengan arah sempurna.")
         else:
             print(f"           break-even win rate {be * 100:.1f}% (perlu win rate di atas ini)")
     return 0
@@ -482,6 +506,12 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert r4.get("side_filter") == "long"
     print(f"side filter OK: short={r3['n']} trade · long={r4['n']} trade")
 
+    # --hold: exit digeser ke bar trade_bar+hold_bars-1, field ikut terisi
+    r5 = run_backtest(daily, bars5, symbol="SYNTH", hold_bars=6)
+    assert r5["ok"] and r5.get("hold_minutes") == 30, r5
+    assert r5.get("n", 0) > 0, f"hold 30m tidak menghasilkan trade: {r5}"
+    print(f"hold 30m OK: {r5['n']} trade, win {r5['hit'] * 100:.1f}% gross")
+
     print("fp5m selftest OK — semua layer lolos")
     return 0
 
@@ -493,7 +523,7 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="fp5m",
-        description="Tool trade crypto fixed 5 menit (LONG/SHORT) dengan acuan candle 1D "
+        description="Tool trade crypto (LONG/SHORT), hold fixed (default 5 menit), acuan candle 1D "
                     "(Fokker–Planck cyt).",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -506,6 +536,10 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--entry", choices=["pullback", "chase"], default="pullback",
             help="mode entry: pullback (default, tunggu retest VWAP) | chase (mode lama)",
+        )
+        sp.add_argument(
+            "--hold", type=int, default=5,
+            help="durasi hold fixed dalam menit, kelipatan 5 (default 5)",
         )
 
     ps = sub.add_parser("signal", help="sinyal live sekarang (fixed 5 menit)")
