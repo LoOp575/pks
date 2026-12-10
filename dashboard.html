@@ -31,6 +31,10 @@
   .badge.cache { background: #6e5d13; color: #fff3b0; }
   .grow { flex: 1; }
   #err { display: none; background: #6e1d24; color: #ffd7da; padding: 8px 16px; }
+  #readyBanner { display: none; background: #7a2430; color: #ffd7da;
+                 padding: 9px 16px; font-size: 13.5px; border-bottom: 1px solid #a33; }
+  #readyBanner button { margin-left: 12px; padding: 1px 9px; font-size: 12px;
+                        background: transparent; border: 1px solid #ffd7da66; color: #ffd7da; }
   main { display: grid; grid-template-columns: 340px 1fr; gap: 12px; padding: 12px 16px; }
   .panel { background: var(--panel); border: 1px solid var(--border);
            border-radius: 10px; padding: 14px; }
@@ -116,6 +120,7 @@
   <button id="btnRefresh" class="primary">↻ Refresh</button>
 </header>
 <div id="err"></div>
+<div id="readyBanner"></div>
 
 <main>
   <!-- KARTU SINYAL -->
@@ -164,6 +169,9 @@
         <input id="scanList" style="width:100%" spellcheck="false"
           value="BTCUSDT, ETHUSDT, BNBUSDT, SOLUSDT, XRPUSDT, DOGEUSDT, ADAUSDT, AVAXUSDT, LINKUSDT, DOTUSDT, LTCUSDT, ATOMUSDT, NEARUSDT, ARBUSDT, OPUSDT, INJUSDT, SUIUSDT, APTUSDT, FILUSDT, TRXUSDT"></div>
       <button id="scanRun" class="primary">🔍 Scan sekarang</button>
+      <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px">
+        <input type="checkbox" id="autoScan" checked> auto tiap 10 mnt 🔔</label>
+      <span id="autoScanInfo" style="color:var(--muted);font-size:11px;align-self:flex-end;padding-bottom:9px"></span>
       <span id="scanStatus" style="color:var(--muted);font-size:12px">— belum discan —</span>
     </div>
     <div style="overflow-x:auto"><table class="scan" id="scanTable"></table></div>
@@ -442,8 +450,59 @@ function verdictBadge(side) {
   if (side === "NO_DATA") return `<span class="tag watch">NO DATA</span>`;
   return `<span class="tag neutral">FLAT</span>`;
 }
+const AUTO_MS = 600000; // 10 menit
+let autoTimer = null, lastReady = new Set();
+
+function beep() {
+  try { // dua nada naik — penanda koin BARU siap entry
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ctx = beep._ctx || (beep._ctx = new AC());
+    if (ctx.state === "suspended") ctx.resume();
+    const t = ctx.currentTime;
+    [880, 1320].forEach((f, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t + i * 0.18);
+      g.gain.exponentialRampToValueAtTime(0.22, t + i * 0.18 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.18 + 0.16);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(t + i * 0.18); o.stop(t + i * 0.18 + 0.2);
+    });
+  } catch (e) { /* audio diblokir browser — diabaikan */ }
+}
+
+function scheduleAuto() {
+  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+  const info = $("autoScanInfo");
+  if (!$("autoScan").checked) { info.textContent = ""; return; }
+  const next = Date.now() + AUTO_MS;
+  autoTimer = setTimeout(() => runScan(), AUTO_MS);
+  info.textContent = "↻ berikutnya " + new Date(next).toLocaleTimeString("id-ID");
+}
+
+function updateAlerts(j) {
+  const ready = j.results.filter(r => r.side === "LONG" || r.side === "SHORT");
+  const set = new Set(ready.map(r => r.symbol));
+  const fresh = [...set].filter(s => !lastReady.has(s));
+  if (fresh.length) beep(); // koin baru siap → bunyi sekali
+  lastReady = set;
+  const b = $("readyBanner");
+  if (ready.length) {
+    b.style.display = "block";
+    b.innerHTML = `🔴 <b>${ready.length} SIAP ENTRY</b> — ` +
+      ready.map(r => `${r.symbol} (${r.side})`).join(", ") +
+      ` <button id="bannerX">✕ tutup</button>`;
+    b.querySelector("#bannerX").onclick = () => { b.style.display = "none"; };
+    document.title = `(${ready.length}) SIAP ENTRY — FP5M`;
+  } else {
+    b.style.display = "none";
+    document.title = "FP5M — Dashboard Analisis";
+  }
+}
+
 async function runScan() {
   const btn = $("scanRun"), st = $("scanStatus");
+  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; } // hindari tabrakan
   const n = $("scanList").value.split(/[\s,]+/).filter(Boolean).length;
   btn.disabled = true;
   st.innerHTML = `<span class="spin"></span> scan ${n} koin… (±10–20 dtk)`;
@@ -452,12 +511,14 @@ async function runScan() {
     const j = await fetch("/api/scan?" + q).then(r => r.json());
     if (!j.ok) throw new Error(j.error || "scan gagal");
     renderScan(j);
+    updateAlerts(j);
     const jam = new Date(j.scannedAt).toLocaleTimeString("id-ID");
     st.innerHTML = j.ready > 0
       ? `<b style="color:var(--green)">${j.ready} SIAP ENTRY</b> dari ${j.count} koin · ${jam}`
       : `0 siap entry dari ${j.count} koin — semua FLAT · ${jam}`;
   } catch (e) { st.textContent = "error: " + e.message; }
   btn.disabled = false;
+  scheduleAuto();
 }
 function renderScan(j) {
   const rows = j.results.map(r => {
@@ -528,6 +589,11 @@ function setSymbol(sym) {
 $("btnRefresh").onclick = refresh;
 $("btRun").onclick = runBacktest;
 $("scanRun").onclick = runScan;
+$("autoScan").addEventListener("change", () => {
+  scheduleAuto();
+  if ($("autoScan").checked) runScan(); // nyalakan → langsung scan sekali
+});
+scheduleAuto(); // jadwalkan auto-scan pertama (10 menit setelah halaman dibuka)
 $("sym").addEventListener("change", e => setSymbol(e.target.value));
 $("mkt").addEventListener("change", e => { state.market = e.target.value; refresh(); });
 document.querySelectorAll("#chips .chip").forEach(ch =>
