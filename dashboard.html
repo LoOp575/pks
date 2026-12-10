@@ -28,6 +28,7 @@
   .badge { padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 700; }
   .badge.live { background: #1f6f3f; color: #d3ffd8; }
   .badge.synthetic { background: #7a4a12; color: #ffe3b3; }
+  .badge.cache { background: #6e5d13; color: #fff3b0; }
   .grow { flex: 1; }
   #err { display: none; background: #6e1d24; color: #ffd7da; padding: 8px 16px; }
   main { display: grid; grid-template-columns: 340px 1fr; gap: 12px; padding: 12px 16px; }
@@ -284,6 +285,7 @@ function vwapSeries(cs) {
 function drawChart(canvas, cs, opt) {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = parseInt(canvas.getAttribute("height"), 10);
+  if (!w || w < 80 || !h) return; // layout belum siap — jangan gambar
   canvas.width = w * dpr; canvas.height = h * dpr;
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -291,14 +293,24 @@ function drawChart(canvas, cs, opt) {
   if (!cs || cs.length < 5) return;
 
   const padL = 6, padR = 64, padT = 10, padB = 20;
-  let lo = Infinity, hi = -Infinity;
-  cs.forEach(c => { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); });
   const vw = vwapSeries(cs);
-  vw.forEach(v => { if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } });
-  const pad = (hi - lo) * 0.06 || 1; lo -= pad; hi += pad;
+  // Skala robust: kuantil 2–98%. Satu candle outlier (wicks spike / salah
+  // tick) tidak boleh memperkecil seluruh chart ("besar sendiri" pas refresh).
+  const vals = [];
+  cs.forEach(c => { vals.push(c.l, c.h); });
+  vw.forEach(v => { if (v != null) vals.push(v); });
+  const sorted = vals.slice().sort((a, b) => a - b);
+  const q = f => {
+    const pos = (sorted.length - 1) * f, b = Math.floor(pos), r = pos - b;
+    return sorted[b + 1] !== undefined ? sorted[b] + r * (sorted[b + 1] - sorted[b]) : sorted[b];
+  };
+  let lo = q(0.02), hi = q(0.98);
+  if (!(hi > lo)) { lo = sorted[0]; hi = sorted[sorted.length - 1]; }
+  const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
 
   const X = i => padL + (w - padL - padR) * (i / (cs.length - 1));
-  const Y = p => padT + (h - padT - padB) * (1 - (p - lo) / (hi - lo));
+  const Y = p => Math.max(padT, Math.min(h - padB,
+      padT + (h - padT - padB) * (1 - (p - lo) / (hi - lo))));
 
   // grid + y labels
   ctx.font = "10px sans-serif"; ctx.fillStyle = "#484f58"; ctx.strokeStyle = "#21262d";
@@ -379,8 +391,10 @@ async function loadOverview() {
     showErr(null);
     state.ov = ov;
     const badge = $("src");
-    badge.textContent = ov.source === "live" ? "● LIVE" : "● SYNTHETIC";
-    badge.className = "badge " + (ov.source === "live" ? "live" : "synthetic");
+    const isLive = ov.source.startsWith("live");
+    const isCache = isLive && ov.source.includes("cache");
+    badge.textContent = isCache ? "● LIVE·CACHE" : isLive ? "● LIVE" : "● SYNTHETIC";
+    badge.className = "badge " + (isCache ? "cache" : isLive ? "live" : "synthetic");
     badge.title = ov.source;
     $("px").textContent = "· " + ov.symbol + " " + fmtP(ov.chart.m5.at(-1).c);
     renderCard(ov); renderBias(ov); renderTrigger(ov);

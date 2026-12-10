@@ -43,6 +43,7 @@ MODEL_LOCK = threading.Lock()  # serialisasi baca/tulis global FEE/HOLD/ENTRY
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{4,20}$")
 
 _cache: dict[str, tuple[float, dict]] = {}
+_last_good: dict[str, tuple[float, dict]] = {}  # overview live terakhir → anti loncat chart
 _cache_lock = threading.Lock()
 
 
@@ -104,8 +105,10 @@ def _candle(c: dict) -> dict:
 # Data loading (live → fallback sintetis berlabel)
 # ---------------------------------------------------------------------------#
 
-def _load_overview(symbol: str, market: str, demo: bool):
-    """→ ((daily, bars5), source_label). Live dulu; gagal = sintetis berlabel."""
+def _load_overview(symbol: str, market: str, demo: bool,
+                   allow_synthetic: bool = True):
+    """→ ((daily, bars5), source_label). Live dulu; gagal = sintetis berlabel
+    (atau raise bila allow_synthetic=False — jalur last-good)."""
     if demo or _FORCE_DEMO:
         d, b = fp5m._synthetic_universe(7)
         return (d, b), "synthetic (demo)"
@@ -120,6 +123,8 @@ def _load_overview(symbol: str, market: str, demo: bool):
                   f"(butuh {MIN_CANDLES}/{sg.MIN_BARS_5M})")
     except Exception as exc:  # noqa: BLE001 — jaringan/geo/HTTP: jujur, bukan fatal
         reason = str(exc)[:160]
+    if not allow_synthetic:
+        raise RuntimeError(reason)
     d, b = fp5m._synthetic_universe(7)
     return (d, b), f"synthetic (live gagal: {reason})"
 
@@ -148,11 +153,33 @@ def _load_backtest(symbol: str, market: str, days: int, demo: bool):
 
 def build_overview(symbol: str, market: str, demo: bool) -> dict:
     key = f"ov|{symbol}|{market}|{int(demo)}"
-    return _cached(key, lambda: _build_overview(symbol, market, demo))
+    return _cached(key, lambda: _build_overview_resilient(symbol, market, demo, key))
 
 
-def _build_overview(symbol: str, market: str, demo: bool) -> dict:
-    (daily, bars5), source = _load_overview(symbol, market, demo)
+def _build_overview_resilient(symbol: str, market: str, demo: bool, key: str) -> dict:
+    """Live dulu. Gagal → pakai hasil live terakhir (<10 menit) supaya chart
+    tidak loncat ke sintetis pas refresh; kalau belum ada → sintetis berlabel."""
+    try:
+        payload = _build_overview(symbol, market, demo, allow_synthetic=False)
+        if payload.get("source") == "live":
+            with _cache_lock:
+                _last_good[key] = (time.time(), payload)
+        return payload
+    except Exception as exc:  # noqa: BLE001
+        if not (demo or _FORCE_DEMO):
+            lg = _last_good.get(key)
+            if lg and time.time() - lg[0] < 600:
+                stale = json.loads(json.dumps(lg[1]))
+                stale["source"] = (f"live (cache {int(time.time() - lg[0])}dtk; "
+                                   f"live gagal: {str(exc)[:160]})")
+                return stale
+        return _build_overview(symbol, market, demo)  # sintetis berlabel jujur
+
+
+def _build_overview(symbol: str, market: str, demo: bool,
+                    allow_synthetic: bool = True) -> dict:
+    (daily, bars5), source = _load_overview(symbol, market, demo,
+                                            allow_synthetic)
     # Waktu "sekarang": live = jam nyata; sintetis = bar terakhir (biar deadline masuk akal)
     now_ms = (int(time.time() * 1000) if source == "live"
               else bars5[-1]["closeTime"] + 1)
