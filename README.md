@@ -60,6 +60,11 @@ python3 fp5m.py backtest BTCUSDT --days 30 --entry chase # A/B pembanding
 python3 fp5m.py backtest BTCUSDT --days 60 --side short --fee 0.0002 --slip 0.0001
 python3 fp5m.py backtest BTCUSDT --days 60 --side long  --fee 0.0002 --slip 0.0001
 
+# durasi hold lebih panjang — biaya per-menit turun, break-even win rate turun:
+#   hold 5m ≈ 68% · 15m ≈ 60% · 30m ≈ 57% · 60m ≈ 55% (BTC, fee maker)
+python3 fp5m.py backtest BTCUSDT --days 60 --hold 30 --fee 0.0002 --slip 0.0001
+python3 fp5m.py backtest BTCUSDT --days 60 --hold 60 --fee 0.0002 --slip 0.0001
+
 # offline (tanpa internet)
 python3 fp5m.py backtest --synthetic --days 7
 python3 fp5m.py selftest

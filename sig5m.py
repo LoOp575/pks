@@ -66,6 +66,7 @@ K_ABS_MOVE = math.sqrt(2.0 / math.pi)  # E[|X|]/σ untuk X normal (≈0.798)
 #   "chase" — mode lama: masuk di open bar berikutnya langsung setelah setup.
 ENTRY_MODE = "pullback"
 PULLBACK_MAX_BARS = 6   # maksimum nunggu pullback: 6 bar × 5m = 30 menit
+HOLD_MINUTES = 5         # durasi hold fixed (menit, kelipatan 5) — override via CLI --hold
 
 
 def sigmoid(x: float) -> float:
@@ -338,10 +339,10 @@ def compute_signal(
             f"{1 - MIN_PUP:g}–{MIN_PUP:g})"
         )
 
-    # --- fixed 5 menit: entry = open bar berikutnya, exit = +5 menit ---
+    # --- fixed hold: entry = open bar berikutnya, exit = entry + HOLD_MINUTES ---
     bar_ms = 300_000
     entry_ms = (now_ms // bar_ms + 1) * bar_ms
-    exit_ms = entry_ms + bar_ms
+    exit_ms = entry_ms + HOLD_MINUTES * 60_000
 
     # Level pembatalan pullback: retest wajar = masuk; tembus VWAP lebih dari
     # 1 ATR(14) = breakdown struktur → batal. (Dihitung saat setup, tetap.)
@@ -350,14 +351,14 @@ def compute_signal(
     else:
         cancel_level = tf.vwap20 - tf.atr14
 
-    # --- statistik kejujuran ---
-    sigma_5m = bias.sigma_5m_pct / 100.0
+    # --- statistik kejujuran (σ diskalakan ke hold: σ_T = σ_5m·√(T/5m)) ---
+    sigma_hold = (bias.sigma_5m_pct / 100.0) * math.sqrt(HOLD_MINUTES / 5.0)
     p_win_assumed = p_final if side != "SHORT" else 1.0 - p_final
     if side == "FLAT":
         p_win_assumed = p_final
     # break-even: (2p−1)·k·σ = cost → p = 0.5 + cost/(2kσ)
-    break_even_p = 0.5 + ROUND_TRIP_COST / (2.0 * K_ABS_MOVE * max(sigma_5m, 1e-12))
-    ev_est = ((2.0 * p_win_assumed - 1.0) * K_ABS_MOVE * sigma_5m - ROUND_TRIP_COST) * 100.0
+    break_even_p = 0.5 + ROUND_TRIP_COST / (2.0 * K_ABS_MOVE * max(sigma_hold, 1e-12))
+    ev_est = ((2.0 * p_win_assumed - 1.0) * K_ABS_MOVE * sigma_hold - ROUND_TRIP_COST) * 100.0
 
     return TradeSignal(
         side=side,
@@ -391,7 +392,7 @@ def format_report(sig: TradeSignal, symbol: str) -> str:
     f = sig.features
     L: list[str] = []
     L.append("=" * 64)
-    L.append(f" FP5M · {symbol} · sinyal FIXED 5 MENIT (acuan candle 1D)")
+    L.append(f" FP5M · {symbol} · sinyal FIXED {HOLD_MINUTES} MENIT (acuan candle 1D)")
     L.append("=" * 64)
     L.append(f" [1D] regime : {b.regime_label} ({b.regime_tone}) — {b.regime_summary}")
     L.append(f" [1D] drift  : μ={p.mu_flow * 100:+.3f}%/hari  σ={p.sigma_d * 100:.2f}%/hari  "
@@ -414,24 +415,29 @@ def format_report(sig: TradeSignal, symbol: str) -> str:
                  f" + 0.5·{sig.p_trigger_up:.3f})")
         for r in sig.reasons:
             L.append(f"   ✓ {r}")
+        # Kartu titik entry — user eksekusi manual di exchange
         if ENTRY_MODE == "pullback":
-            L.append(f" SETUP   : {sig.side} ARMED — tunggu PULLBACK ke VWAP-20 "
-                     f"(≤ {tf.vwap20:g}) maks {PULLBACK_MAX_BARS} bar / 30 menit")
+            deadline = _ts(sig.entry_ms + PULLBACK_MAX_BARS * 300_000)
+            L.append(" TITIK ENTRY — eksekusi manual (limit order):")
             if sig.side == "LONG":
-                L.append(f" CANCEL  : close < {sig.cancel_level:g} (VWAP − 1 ATR, breakdown) "
-                         "atau tak kena dalam 30 menit")
+                L.append(f"   BELI   : pasang limit ≤ {f.vwap20:g} (retest ke VWAP-20)")
+                L.append(f"   BATAL  : close < {sig.cancel_level:g} (VWAP − 1 ATR) "
+                         f"atau tak kena s/d {deadline}")
             else:
-                L.append(f" CANCEL  : close > {sig.cancel_level:g} (VWAP + 1 ATR, breakout) "
-                         "atau tak kena dalam 30 menit")
-            L.append(" EKSEKUSI : entry = open bar SETELAH pullback kena, "
-                     "exit fixed +5 menit dari situ")
+                L.append(f"   JUAL   : pasang limit ≥ {f.vwap20:g} (retest ke VWAP-20)")
+                L.append(f"   BATAL  : close > {sig.cancel_level:g} (VWAP + 1 ATR) "
+                         f"atau tak kena s/d {deadline}")
+            L.append(f"   SETELAH KENA : entry = harga limit; exit kelola manual "
+                     f"(acuan +{HOLD_MINUTES} menit, atau TP/SL sendiri)")
         else:
-            L.append(f" ENTRY   : {sig.entry_price:g} @ {_ts(sig.entry_ms)} (open bar berikutnya)")
-            L.append(f" EXIT    : fixed +5 menit @ {_ts(sig.exit_ms)}")
+            L.append(" TITIK ENTRY — eksekusi manual:")
+            L.append(f"   {sig.side} pasar @ {sig.entry_price:g} — "
+                     f"buka pada {_ts(sig.entry_ms)} (open bar berikutnya)")
+            L.append(f"   EXIT acuan : +{HOLD_MINUTES} menit @ {_ts(sig.exit_ms)}")
         L.append(f" BIAYA   : {sig.required_move_pct:.3f}% round-trip "
                  f"(2×[{FEE:g} fee + {SLIP:g} slip])")
         L.append(f" BREAKEVEN win rate : {sig.break_even_p * 100:.1f}% "
-                 f"(asumsi |gerak| rata-rata 0.8σ_5m)")
+                 f"(asumsi |gerak| rata-rata 0.8σ_{HOLD_MINUTES}m)")
         L.append(f" EV/trade (estimasi): {sig.ev_est_pct:+.4f}% — {'SEMUAI' if sig.ev_est_pct >= 0 else 'NEGATIF'} biaya")
     L.append("-" * 64)
     for n in b.notes:
