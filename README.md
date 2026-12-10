@@ -74,6 +74,8 @@ python3 dashboard.py --selftest         # uji payload API
 # panel bias 1D (regime/zona/gate) · panel trigger 5M · runner backtest inline ·
 # scanner multi-coin (klik "Scan sekarang": watchlist → verdict per koin,
 # yang LONG/SHORT diurutkan terkuat di atas lengkap dengan titik entrynya).
+# Auto-scan tiap 10 menit (checkbox 🔔): scan berkala otomatis + bunyi dua
+# nada, banner merah, dan judul tab berubah saat ada koin SIAP ENTRY baru.
 # Endpoint: GET /api/scan?symbols=BTCUSDT,ETHUSDT,...&market=spot (maks 30 koin).
 # Data: Binance public API gratis; bila live gagal → badge SYNTHETIC (data
 # simulasi berlabel, bukan harga asli — tidak pernah pura-pura live).
