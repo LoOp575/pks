@@ -415,20 +415,25 @@ def format_report(sig: TradeSignal, symbol: str) -> str:
                  f" + 0.5·{sig.p_trigger_up:.3f})")
         for r in sig.reasons:
             L.append(f"   ✓ {r}")
+        # Kartu titik entry — user eksekusi manual di exchange
         if ENTRY_MODE == "pullback":
-            L.append(f" SETUP   : {sig.side} ARMED — tunggu PULLBACK ke VWAP-20 "
-                     f"(≤ {tf.vwap20:g}) maks {PULLBACK_MAX_BARS} bar / 30 menit")
+            deadline = _ts(sig.entry_ms + PULLBACK_MAX_BARS * 300_000)
+            L.append(" TITIK ENTRY — eksekusi manual (limit order):")
             if sig.side == "LONG":
-                L.append(f" CANCEL  : close < {sig.cancel_level:g} (VWAP − 1 ATR, breakdown) "
-                         "atau tak kena dalam 30 menit")
+                L.append(f"   BELI   : pasang limit ≤ {f.vwap20:g} (retest ke VWAP-20)")
+                L.append(f"   BATAL  : close < {sig.cancel_level:g} (VWAP − 1 ATR) "
+                         f"atau tak kena s/d {deadline}")
             else:
-                L.append(f" CANCEL  : close > {sig.cancel_level:g} (VWAP + 1 ATR, breakout) "
-                         "atau tak kena dalam 30 menit")
-            L.append(f" EKSEKUSI : entry = open bar SETELAH pullback kena, "
-                     f"exit fixed +{HOLD_MINUTES} menit dari situ")
+                L.append(f"   JUAL   : pasang limit ≥ {f.vwap20:g} (retest ke VWAP-20)")
+                L.append(f"   BATAL  : close > {sig.cancel_level:g} (VWAP + 1 ATR) "
+                         f"atau tak kena s/d {deadline}")
+            L.append(f"   SETELAH KENA : entry = harga limit; exit kelola manual "
+                     f"(acuan +{HOLD_MINUTES} menit, atau TP/SL sendiri)")
         else:
-            L.append(f" ENTRY   : {sig.entry_price:g} @ {_ts(sig.entry_ms)} (open bar berikutnya)")
-            L.append(f" EXIT    : fixed +{HOLD_MINUTES} menit @ {_ts(sig.exit_ms)}")
+            L.append(" TITIK ENTRY — eksekusi manual:")
+            L.append(f"   {sig.side} pasar @ {sig.entry_price:g} — "
+                     f"buka pada {_ts(sig.entry_ms)} (open bar berikutnya)")
+            L.append(f"   EXIT acuan : +{HOLD_MINUTES} menit @ {_ts(sig.exit_ms)}")
         L.append(f" BIAYA   : {sig.required_move_pct:.3f}% round-trip "
                  f"(2×[{FEE:g} fee + {SLIP:g} slip])")
         L.append(f" BREAKEVEN win rate : {sig.break_even_p * 100:.1f}% "
