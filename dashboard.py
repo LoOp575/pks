@@ -285,6 +285,72 @@ def _economics(bars5: list[dict], hold: int) -> dict:
 
 
 # ---------------------------------------------------------------------------#
+# Scanner multi-coin (koin mana yang siap entry?)
+# ---------------------------------------------------------------------------#
+
+DEFAULT_SYMBOLS = [
+    "BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT",
+    "ADAUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT", "LTCUSDT", "ATOMUSDT",
+    "NEARUSDT", "ARBUSDT", "OPUSDT", "INJUSDT", "SUIUSDT", "APTUSDT",
+    "FILUSDT", "TRXUSDT",
+]
+
+
+def _scan_one(symbol: str, market: str, demo: bool) -> dict:
+    """Lean signal per koin (tanpa data candle) — bahan panel scanner."""
+    key = f"sc|{symbol}|{market}|{int(demo)}"
+
+    def compute() -> dict:
+        (daily, bars5), source = _load_overview(symbol, market, demo)
+        now_ms = (int(time.time() * 1000) if source == "live"
+                  else bars5[-1]["closeTime"] + 1)
+        with MODEL_LOCK:
+            bias = analyze_daily(daily)
+            if bias is None:
+                return {"symbol": symbol, "side": "NO_DATA", "source": source,
+                        "reasons": [f"riwayat 1D kurang ({len(daily)} candle)"]}
+            sig = sg.compute_signal(bias, bars5, now_ms=now_ms)
+        return {
+            "symbol": symbol, "side": sig.side, "source": source,
+            "p_final": round(sig.p_final, 3), "reasons": sig.reasons,
+            "price": sig.entry_price, "vwap": sig.features.vwap20,
+            "rvol": sig.features.vol_ratio, "skew": sig.features.skew,
+            "mom_pct": round(sig.features.mom * 100, 3),
+            "cancel": sig.cancel_level,
+            "deadline_ms": sig.entry_ms + sg.PULLBACK_MAX_BARS * 300_000,
+            "instab": bias.params.bias_instab,
+        }
+
+    return _cached(key, compute)
+
+
+def build_scan(symbols: list[str], market: str, demo: bool) -> dict:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _safe(sym: str) -> dict:
+        try:
+            return _scan_one(sym, market, demo)
+        except Exception as exc:  # noqa: BLE001 — 1 koin gagal ≠ scan gagal
+            return {"symbol": sym, "side": "ERROR", "error": str(exc)[:100],
+                    "reasons": [str(exc)[:100]]}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_safe, symbols))
+
+    def _key(r: dict):
+        if r["side"] in ("LONG", "SHORT"):
+            return (0, -abs(r.get("p_final", 0.5) - 0.5))  # terkuat di atas
+        if r["side"] in ("ERROR", "NO_DATA"):
+            return (1, 0)
+        return (2, 0)
+
+    results.sort(key=_key)
+    ready = sum(1 for r in results if r["side"] in ("LONG", "SHORT"))
+    return {"ok": True, "count": len(results), "ready": ready,
+            "results": results, "scannedAt": int(time.time() * 1000)}
+
+
+# ---------------------------------------------------------------------------#
 # HTTP server
 # ---------------------------------------------------------------------------#
 
@@ -333,6 +399,18 @@ class Handler(BaseHTTPRequestHandler):
                     _q(qs, "demo", 0, int) == 1,
                 ))
                 return
+            if url.path == "/api/scan":
+                raw = str(qs.get("symbols", [""])[0])
+                syms = [s.upper() for s in re.split(r"[,\s]+", raw) if s]
+                syms = [s for s in syms if SYMBOL_RE.match(s)][:30]
+                if not syms:
+                    syms = list(DEFAULT_SYMBOLS)
+                self._json(build_scan(
+                    syms,
+                    _q(qs, "market", "spot", str, choices=["spot", "futures"]),
+                    _q(qs, "demo", 0, int) == 1,
+                ))
+                return
             self._json({"ok": False, "error": "not found"}, 404)
         except Exception as exc:  # noqa: BLE001 — jangan matiin server
             self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
@@ -355,6 +433,10 @@ def main(argv=None) -> int:
         bt = build_backtest("BTCUSDT", "spot", 7, 5, "both", 0.0002, 0.0001, True)
         assert bt["ok"] and "VERDICT" in bt["report"], bt
         assert bt["economics"]["breakEvenP"] > 0.5
+        sc = build_scan(["BTCUSDT", "ETHUSDT"], "spot", demo=True)
+        assert sc["ok"] and sc["count"] == 2, sc
+        assert all(r["side"] in ("LONG", "SHORT", "FLAT", "NO_DATA", "ERROR")
+                   for r in sc["results"]), sc
         print("dashboard selftest OK")
         print(f"  overview: side={ov['signal']['side']} source={ov['source']}")
         print(f"  backtest: {bt['stats'].get('n')} trade, "

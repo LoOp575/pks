@@ -81,6 +81,16 @@
   pre.report { background: #010409; border: 1px solid var(--border); border-radius: 8px;
                padding: 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5;
                color: #c9d1d9; }
+  table.scan { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  table.scan th { color: var(--muted); font-size: 11px; text-transform: uppercase;
+                  letter-spacing: .05em; text-align: left; padding: 6px 8px;
+                  border-bottom: 1px solid var(--border); white-space: nowrap; }
+  table.scan td { padding: 7px 8px; border-bottom: 1px solid #21262d;
+                  font-size: 13px; font-variant-numeric: tabular-nums; }
+  table.scan tr.s-long  { background: #1f6f3330; }
+  table.scan tr.s-short { background: #7a243030; }
+  table.scan tr.s-err   { opacity: .6; }
+  td.alasan { color: var(--muted); font-size: 12px; max-width: 460px; }
   .bt-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin-bottom: 10px; }
   .bt-form label { font-size: 11px; color: var(--muted); display: block; margin-bottom: 3px; }
   .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid #fff;
@@ -144,6 +154,19 @@
   <section class="panel">
     <h2>Chart 1 hari (konteks trend)</h2>
     <div class="chartwrap"><canvas id="c1" height="180"></canvas></div>
+  </section>
+
+  <!-- SCANNER -->
+  <section class="panel full">
+    <h2>Scanner siap-entry — koin mana yang kartunya lagi muncul?</h2>
+    <div class="bt-form">
+      <div style="flex:1;min-width:340px"><label>watchlist (pisah koma, maks 30 koin)</label>
+        <input id="scanList" style="width:100%" spellcheck="false"
+          value="BTCUSDT, ETHUSDT, BNBUSDT, SOLUSDT, XRPUSDT, DOGEUSDT, ADAUSDT, AVAXUSDT, LINKUSDT, DOTUSDT, LTCUSDT, ATOMUSDT, NEARUSDT, ARBUSDT, OPUSDT, INJUSDT, SUIUSDT, APTUSDT, FILUSDT, TRXUSDT"></div>
+      <button id="scanRun" class="primary">🔍 Scan sekarang</button>
+      <span id="scanStatus" style="color:var(--muted);font-size:12px">— belum discan —</span>
+    </div>
+    <div style="overflow-x:auto"><table class="scan" id="scanTable"></table></div>
   </section>
 
   <!-- BACKTEST -->
@@ -411,6 +434,63 @@ async function loadOverview() {
   } catch (e) { showErr("fetch overview gagal: " + e.message); }
 }
 
+// ---------- scanner ----------
+function verdictBadge(side) {
+  if (side === "LONG") return `<span class="tag long">LONG</span>`;
+  if (side === "SHORT") return `<span class="tag short">SHORT</span>`;
+  if (side === "ERROR") return `<span class="tag watch">ERROR</span>`;
+  if (side === "NO_DATA") return `<span class="tag watch">NO DATA</span>`;
+  return `<span class="tag neutral">FLAT</span>`;
+}
+async function runScan() {
+  const btn = $("scanRun"), st = $("scanStatus");
+  const n = $("scanList").value.split(/[\s,]+/).filter(Boolean).length;
+  btn.disabled = true;
+  st.innerHTML = `<span class="spin"></span> scan ${n} koin… (±10–20 dtk)`;
+  try {
+    const q = new URLSearchParams({ symbols: $("scanList").value, market: state.market });
+    const j = await fetch("/api/scan?" + q).then(r => r.json());
+    if (!j.ok) throw new Error(j.error || "scan gagal");
+    renderScan(j);
+    const jam = new Date(j.scannedAt).toLocaleTimeString("id-ID");
+    st.innerHTML = j.ready > 0
+      ? `<b style="color:var(--green)">${j.ready} SIAP ENTRY</b> dari ${j.count} koin · ${jam}`
+      : `0 siap entry dari ${j.count} koin — semua FLAT · ${jam}`;
+  } catch (e) { st.textContent = "error: " + e.message; }
+  btn.disabled = false;
+}
+function renderScan(j) {
+  const rows = j.results.map(r => {
+    const ready = r.side === "LONG" || r.side === "SHORT";
+    const cls = ready ? (r.side === "LONG" ? "s-long" : "s-short")
+      : (r.side === "ERROR" || r.side === "NO_DATA") ? "s-err" : "";
+    let note;
+    if (ready) {
+      const dir = r.side === "LONG";
+      note = `<b style="color:${dir ? "var(--green)" : "var(--red)"}">${dir ? "BELI limit ≤" : "JUAL limit ≥"} ${fmtP(r.vwap)}</b>`
+           + ` · batal close ${dir ? "<" : ">"} ${fmtP(r.cancel)} · s/d ${fmtT(r.deadline_ms)}`;
+    } else if (r.side === "ERROR" || r.side === "NO_DATA") {
+      note = r.error || (r.reasons && r.reasons[0]) || "—";
+    } else {
+      const rs = r.reasons || [];
+      note = rs.slice(0, 2).join(" · ") + (rs.length > 2 ? ` +${rs.length - 2} alasan` : "");
+    }
+    return `<tr class="${cls}">
+      <td><b>${r.symbol}</b></td>
+      <td>${verdictBadge(r.side)}</td>
+      <td>${r.p_final != null ? r.p_final.toFixed(3) : "—"}</td>
+      <td>${r.price != null ? fmtP(r.price) : "—"}</td>
+      <td>${r.rvol != null ? r.rvol.toFixed(2) : "—"}</td>
+      <td>${r.skew != null ? r.skew.toFixed(2) : "—"}</td>
+      <td>${r.instab != null ? r.instab.toFixed(0) : "—"}</td>
+      <td class="alasan">${note}</td></tr>`;
+  }).join("");
+  $("scanTable").innerHTML =
+    `<thead><tr><th>Koin</th><th>Verdict</th><th>p_final</th><th>Harga</th>
+     <th>RVOL</th><th>Skew</th><th>Instab</th><th>Catatan / titik entry</th></tr></thead>
+     <tbody>${rows}</tbody>`;
+}
+
 // ---------- backtest ----------
 async function runBacktest() {
   const btn = $("btRun"), st = $("btStatus");
@@ -447,6 +527,7 @@ function setSymbol(sym) {
 }
 $("btnRefresh").onclick = refresh;
 $("btRun").onclick = runBacktest;
+$("scanRun").onclick = runScan;
 $("sym").addEventListener("change", e => setSymbol(e.target.value));
 $("mkt").addEventListener("change", e => { state.market = e.target.value; refresh(); });
 document.querySelectorAll("#chips .chip").forEach(ch =>
