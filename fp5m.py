@@ -137,6 +137,7 @@ def run_backtest(
     bars5: list[dict[str, Any]],
     *,
     symbol: str = "SYNTH",
+    side_filter: str = "both",
 ) -> dict[str, Any]:
     """Walk-forward: bias 1D dihitung sekali per hari dari candle TERTUTUP saja;
     trigger dari bar tertutup; entry di open bar berikutnya; exit = close bar itu
@@ -178,6 +179,8 @@ def run_backtest(
             sig = sg.compute_signal(bias, window, now_ms=bars5[i]["closeTime"])
             if sig.side == "FLAT":
                 continue
+            if side_filter != "both" and sig.side.lower() != side_filter:
+                continue  # uji satu sisi (mis. --side short)
 
             # --- pemilihan bar entry sesuai mode ---
             if sg.ENTRY_MODE == "chase":
@@ -209,6 +212,7 @@ def run_backtest(
     out["expired"] = expired
     out["invalidated"] = invalidated
     out["pullback_mode"] = sg.ENTRY_MODE == "pullback"
+    out["side_filter"] = side_filter
     return out
 
 
@@ -260,6 +264,12 @@ def _summarize(
             "trade_share": n / max(n_bars, 1),
         }
     )
+    if longs:
+        out["long_gross_avg_pct"] = sum(t["gross"] for t in longs) / len(longs) * 100.0
+        out["long_net_avg_pct"] = sum(t["net"] for t in longs) / len(longs) * 100.0
+    if shorts:
+        out["short_gross_avg_pct"] = sum(t["gross"] for t in shorts) / len(shorts) * 100.0
+        out["short_net_avg_pct"] = sum(t["net"] for t in shorts) / len(shorts) * 100.0
     if baseline:
         bnet = [g - sg.ROUND_TRIP_COST for g in baseline]
         out["baseline_n"] = len(baseline)
@@ -271,7 +281,9 @@ def _summarize(
 
 def format_backtest(r: dict[str, Any], *, market: str) -> str:
     L = ["=" * 64]
-    L.append(f" BACKTEST FP5M · {r.get('symbol', '?')} · fixed 5 MENIT · {market}")
+    side_s = "" if r.get("side_filter", "both") == "both" else \
+        f" · side {r['side_filter'].upper()}"
+    L.append(f" BACKTEST FP5M · {r.get('symbol', '?')} · fixed 5 MENIT · {market}{side_s}")
     L.append("=" * 64)
     if not r.get("ok"):
         L.append(f" gagal: {r.get('reason')}")
@@ -302,6 +314,15 @@ def format_backtest(r: dict[str, Any], *, market: str) -> str:
     lh = f"long {r['long_hit'] * 100:.1f}%" if r["long_hit"] is not None else ""
     L.append(f" Win rate: {r['hit'] * 100:.1f}% gross ({lh}{sh})")
     L.append(f" Rata2   : gross {r['gross_avg_pct']:+.4f}% · net {r['net_avg_pct']:+.4f}% per trade")
+    sides = []
+    if r.get("long_n"):
+        sides.append(f"LONG gross {r.get('long_gross_avg_pct', 0):+.4f}% / "
+                     f"net {r.get('long_net_avg_pct', 0):+.4f}%")
+    if r.get("short_n"):
+        sides.append(f"SHORT gross {r.get('short_gross_avg_pct', 0):+.4f}% / "
+                     f"net {r.get('short_net_avg_pct', 0):+.4f}%")
+    if sides:
+        L.append(f" Per sisi : {' · '.join(sides)}")
     pf = "∞" if r["pf"] == float("inf") else f"{r['pf']:.2f}"
     L.append(f" Total   : gross {r['gross_total_pct']:+.2f}% · net {r['net_total_pct']:+.2f}% "
              f"(additive) · PF(net) {pf}")
@@ -315,8 +336,14 @@ def format_backtest(r: dict[str, Any], *, market: str) -> str:
         verdict = ("MASUK AKAL di periode ini — net positif setelah biaya. "
                    "Tetap cek konsistensi antar-simbol/periode sebelum percaya.")
     elif r["gross_total_pct"] > 0:
-        verdict = ("EDGE ADA Secara arah (gross +) tapi habis biaya taker — "
-                   "coba maker/limit entry, fee lebih rendah, atau naikkan syarat gerbang.")
+        if sg.FEE <= 0.0002:
+            verdict = ("EDGE TIPIS dan biaya sudah maker — net masih minus. "
+                       "Perlu gerbang lebih tajam, perkuat sisi yang menang, "
+                       "atau simbol dengan gerakan lebih besar.")
+        else:
+            verdict = ("EDGE ADA secara arah (gross +) tapi habis biaya taker — "
+                       "coba maker/limit entry (--fee 0.0002 --slip 0.0001), "
+                       "fee lebih rendah, atau naikkan syarat gerbang.")
     else:
         verdict = ("TIDAK MASUK AKAL di periode ini — arah sinyalnya kalah dari pasar. "
                    "Jangan dipakai apa adanya; naikkan gerbang / ganti trigger.")
@@ -393,7 +420,7 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         print(f"data gagal: {e}", file=sys.stderr)
         return 2
 
-    r = run_backtest(daily, bars5, symbol=args.symbol)
+    r = run_backtest(daily, bars5, symbol=args.symbol, side_filter=args.side)
     print(format_backtest(r, market=args.market))
 
     # Break-even win rate berdasar σ_5m empiris dari bar yang dipakai
@@ -447,6 +474,14 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert r2.get("pullback_mode") is False
     print(f"chase mode OK: {r2['n']} trade, win {r2['hit'] * 100:.1f}% gross")
 
+    # --side: sintetis cuma long → short-only harus 0 trade, long-only jalan
+    r3 = run_backtest(daily, bars5, symbol="SYNTH", side_filter="short")
+    r4 = run_backtest(daily, bars5, symbol="SYNTH", side_filter="long")
+    assert r3["ok"] and r3["n"] == 0, f"side short harus 0 di sintetis: {r3.get('n')}"
+    assert r4["ok"] and r4["n"] > 0, "side long harus jalan di sintetis"
+    assert r4.get("side_filter") == "long"
+    print(f"side filter OK: short={r3['n']} trade · long={r4['n']} trade")
+
     print("fp5m selftest OK — semua layer lolos")
     return 0
 
@@ -482,6 +517,8 @@ def build_parser() -> argparse.ArgumentParser:
     _common(pb)
     pb.add_argument("--days", type=int, default=14, help="hari data 5m (default 14)")
     pb.add_argument("--synthetic", action="store_true", help="data sintetis, tanpa internet")
+    pb.add_argument("--side", choices=["both", "long", "short"], default="both",
+                    help="batasi sisi trade — uji short-only / long-only")
     pb.set_defaults(fn=cmd_backtest)
 
     pt = sub.add_parser("selftest", help="uji offline semua layer")

@@ -56,6 +56,10 @@ python3 fp5m.py backtest SOLUSDT --days 30 --market futures --fee 0.0002
 python3 fp5m.py backtest BTCUSDT --days 30               # pullback: tunggu retest VWAP
 python3 fp5m.py backtest BTCUSDT --days 30 --entry chase # A/B pembanding
 
+# uji per sisi (diagnostik: sisi mana yang bawa edge) + biaya maker
+python3 fp5m.py backtest BTCUSDT --days 60 --side short --fee 0.0002 --slip 0.0001
+python3 fp5m.py backtest BTCUSDT --days 60 --side long  --fee 0.0002 --slip 0.0001
+
 # offline (tanpa internet)
 python3 fp5m.py backtest --synthetic --days 7
 python3 fp5m.py selftest
