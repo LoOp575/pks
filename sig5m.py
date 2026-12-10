@@ -60,6 +60,13 @@ MIN_BARS_5M = 40      # minimal candle 5m tertutup
 ROUND_TRIP_COST = 2.0 * (FEE + SLIP)   # masuk+tutup, masing-masing taker
 K_ABS_MOVE = math.sqrt(2.0 / math.pi)  # E[|X|]/σ untuk X normal (≈0.798)
 
+# Mode entry:
+#   "pullback" (default) — setup harus TUNGGU harga balik ke VWAP-20 dulu sebelum
+#     masuk (obat "kejar spike": backtest asli 4/4 run gross minus dengan chase).
+#   "chase" — mode lama: masuk di open bar berikutnya langsung setelah setup.
+ENTRY_MODE = "pullback"
+PULLBACK_MAX_BARS = 6   # maksimum nunggu pullback: 6 bar × 5m = 30 menit
+
 
 def sigmoid(x: float) -> float:
     if x >= 0:
@@ -88,6 +95,25 @@ def _skewness(xs: list[float]) -> float:
     if s < 1e-12:
         return 0.0
     return _mean([(x - m) ** 3 for x in xs]) / (s ** 3)
+
+
+def _vwap_hlc(seg: list[dict[str, Any]]) -> float:
+    """VWAP HLC/3 berbobot volume atas segmen candle."""
+    if not seg:
+        return 0.0
+    den = sum(float(c.get("volume") or 0.0) for c in seg)
+    if den > 1e-9:
+        return sum(
+            ((float(c.get("high") or 0) + float(c.get("low") or 0) + float(c["close"])) / 3.0)
+            * float(c.get("volume") or 0.0)
+            for c in seg
+        ) / den
+    return float(seg[-1]["close"])
+
+
+def vwap20_at(bars: list[dict[str, Any]], j: int) -> float:
+    """VWAP-20 pada bar j memakai data bars[0..j] (tanpa lookahead)."""
+    return _vwap_hlc(bars[max(0, j - VWAP_PERIOD + 1) : j + 1])
 
 
 # ---------------------------------------------------------------------------#
@@ -207,6 +233,7 @@ class TradeSignal:
     entry_price: float
     entry_ms: int                   # open bar 5m berikutnya
     exit_ms: int                    # entry + 5 menit (fixed)
+    cancel_level: float             # pullback mode: close bar setup tembus ini → batal
     break_even_p: float             # win rate minimum agar net ≥ 0
     ev_est_pct: float               # estimasi EV/trade dalam % (asumsi Gaussian)
     required_move_pct: float        # biaya round-trip dalam %
@@ -316,6 +343,13 @@ def compute_signal(
     entry_ms = (now_ms // bar_ms + 1) * bar_ms
     exit_ms = entry_ms + bar_ms
 
+    # Level pembatalan pullback: retest wajar = masuk; tembus VWAP lebih dari
+    # 1 ATR(14) = breakdown struktur → batal. (Dihitung saat setup, tetap.)
+    if side == "SHORT":
+        cancel_level = tf.vwap20 + tf.atr14
+    else:
+        cancel_level = tf.vwap20 - tf.atr14
+
     # --- statistik kejujuran ---
     sigma_5m = bias.sigma_5m_pct / 100.0
     p_win_assumed = p_final if side != "SHORT" else 1.0 - p_final
@@ -336,6 +370,7 @@ def compute_signal(
         entry_price=tf.price,
         entry_ms=entry_ms,
         exit_ms=exit_ms,
+        cancel_level=cancel_level,
         break_even_p=break_even_p,
         ev_est_pct=ev_est,
         required_move_pct=ROUND_TRIP_COST * 100.0,
@@ -379,8 +414,20 @@ def format_report(sig: TradeSignal, symbol: str) -> str:
                  f" + 0.5·{sig.p_trigger_up:.3f})")
         for r in sig.reasons:
             L.append(f"   ✓ {r}")
-        L.append(f" ENTRY   : {sig.entry_price:g} @ {_ts(sig.entry_ms)} (open bar berikutnya)")
-        L.append(f" EXIT    : fixed +5 menit @ {_ts(sig.exit_ms)}")
+        if ENTRY_MODE == "pullback":
+            L.append(f" SETUP   : {sig.side} ARMED — tunggu PULLBACK ke VWAP-20 "
+                     f"(≤ {tf.vwap20:g}) maks {PULLBACK_MAX_BARS} bar / 30 menit")
+            if sig.side == "LONG":
+                L.append(f" CANCEL  : close < {sig.cancel_level:g} (VWAP − 1 ATR, breakdown) "
+                         "atau tak kena dalam 30 menit")
+            else:
+                L.append(f" CANCEL  : close > {sig.cancel_level:g} (VWAP + 1 ATR, breakout) "
+                         "atau tak kena dalam 30 menit")
+            L.append(" EKSEKUSI : entry = open bar SETELAH pullback kena, "
+                     "exit fixed +5 menit dari situ")
+        else:
+            L.append(f" ENTRY   : {sig.entry_price:g} @ {_ts(sig.entry_ms)} (open bar berikutnya)")
+            L.append(f" EXIT    : fixed +5 menit @ {_ts(sig.exit_ms)}")
         L.append(f" BIAYA   : {sig.required_move_pct:.3f}% round-trip "
                  f"(2×[{FEE:g} fee + {SLIP:g} slip])")
         L.append(f" BREAKEVEN win rate : {sig.break_even_p * 100:.1f}% "
