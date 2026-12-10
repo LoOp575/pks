@@ -221,10 +221,11 @@ function renderBias(ov) {
   const b = ov.bias, tone = b.regime_tone;
   const toneCls = { long: "long", avoid: "short", neutral: "neutral", watch: "watch" }[tone] || "neutral";
   $("regime").innerHTML =
-    `<span class="tag ${toneCls}">${b.regimeLabel}</span>
-     <span style="color:var(--muted);font-size:12px">${b.regimeSummary}</span>`;
+    `<span class="tag ${toneCls}">${b.regime_label}</span>
+     <span style="color:var(--muted);font-size:12px">${b.regime_summary}</span>`;
 
-  const down = b.p_downside * 100, stab = b.p_stable * 100, up = b.p_upside * 100;
+  // zona 7 hari (±5%): nama field asli DailyBias di fp_core.py
+  const down = b.p_down_7d * 100, stab = b.p_stable_7d * 100, up = b.p_up_7d * 100;
   $("zones").innerHTML =
     `<div style="width:${down}%;background:#e34d59">↓${down.toFixed(0)}%</div>
      <div style="width:${stab}%;background:#6e7681;color:#fff">↔${stab.toFixed(0)}%</div>
