@@ -48,9 +48,13 @@ python3 fp5m.py signal BTCUSDT
 python3 fp5m.py signal ETHUSDT --market futures
 
 # backtest walk-forward (tanpa lookahead: bias 1D dari candle tertutup saja,
-# trigger dari bar tertutup, entry bar berikutnya)
+# trigger dari bar tertutup)
 python3 fp5m.py backtest BTCUSDT --days 14
 python3 fp5m.py backtest SOLUSDT --days 30 --market futures --fee 0.0002
+
+# mode entry: pullback (default) vs chase (mode lama, kejar spike)
+python3 fp5m.py backtest BTCUSDT --days 30               # pullback: tunggu retest VWAP
+python3 fp5m.py backtest BTCUSDT --days 30 --entry chase # A/B pembanding
 
 # offline (tanpa internet)
 python3 fp5m.py backtest --synthetic --days 7
@@ -70,11 +74,25 @@ Exit code: `0` ok (termasuk verdict FLAT), `2` data gagal.
 | `data.py`   | Klines Binance asli: fallback host (com→vision→us, fapi), pagination 1000 bar, anti-lookahead |
 | `config.py` | Semua knob (lihat tabel bawah) |
 
+## Mode entry (hasil pengujian nyata)
+
+Backtest data asli 30–60 hari (BTC spot/futures + ETH) dengan mode **chase**
+(kejar spike): **4/4 run gross minus** — win rate 31–48%, semua di bawah
+baseline; LONG ngejar RVOL spike paling toxic (BTC futures long cuma 36.7%).
+Kesimpulan: masuk tepat setelah spike = beli di top, kena mean-revert 5m.
+
+Makanya default sekarang **pullback**: setup tetap butuh RVOL + arah 1D sejajar,
+tapi entry **nunggu harga retest VWAP-20** dulu (maks 6 bar / 30 menit), batal
+kalau close tembus VWAP ± 1 ATR (breakdown) atau waktunya habis. Setup yang
+harganya nggak pernah balik = memang nggak layak kejar.
+
 ## Cara kerja backtest (jujur)
 
 - Bias 1D dihitung **sekali per hari** hanya dari candle harian yang sudah
   **tertutup** (sama seperti yang bisa lo lihat waktu itu juga).
-- Entry = open bar 5m **setelah** bar sinyal; exit = close bar yang sama.
+- Entry: mode `pullback` → cari retest VWAP di bar i+1..i+6 lalu entry open
+  bar setelahnya; mode `chase` → open bar berikutnya langsung. Exit tetap
+  fixed close bar yang sama (+5 menit). Setup kedaluwarsa/batal ikut dilaporkan.
 - Win rate gross vs **net** (sudah dipotong `2·(FEE+SLIP)`) dilaporkan
   terpisah, plus baseline *always-LONG* di periode yang sama sebagai pembanding.
 - Verdict otomatis: `MASUK AKAL` (net +) / `EDGE ADA tapi habis biaya` /

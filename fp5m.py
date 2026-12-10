@@ -9,8 +9,15 @@ Cara pakai:
   python3 fp5m.py signal  BTCUSDT              # sinyal live (butuh internet)
   python3 fp5m.py signal  BTCUSDT --market futures --fee 0.0002
   python3 fp5m.py backtest BTCUSDT --days 14    # walk-forward, no lookahead
+  python3 fp5m.py backtest BTCUSDT --entry chase # mode lama (kejar spike) buat A/B
   python3 fp5m.py backtest --synthetic --days 7 # uji pipeline tanpa internet
   python3 fp5m.py selftest                     # unit test offline semua layer
+
+Mode entry (flag --entry):
+  pullback (default) — setup TUNGGU harga retest VWAP-20 dulu (maks 30 menit);
+    batal kalau close tembus VWAP ± 1 ATR (breakdown) atau tak kena waktunya.
+    Alasan: uji chase asli 4/4 run gross minus — entry kejar spike beli di top.
+  chase   — mode lama: langsung open bar berikutnya setelah setup.
 
 Lapisan: fp_core.py (rumus FP cyt) → sig5m.py (trigger 5m + gerbang) →
 fp5m.py (CLI: signal / backtest / selftest).
@@ -39,12 +46,13 @@ DAY_MS = 86_400_000
 BAR_MS = 300_000
 
 
-def _apply_costs(fee: Optional[float], slip: Optional[float]) -> None:
-    if fee is not None:
-        sg.FEE = fee
-    if slip is not None:
-        sg.SLIP = slip
+def _apply_options(args: argparse.Namespace) -> None:
+    if args.fee is not None:
+        sg.FEE = args.fee
+    if args.slip is not None:
+        sg.SLIP = args.slip
     sg.ROUND_TRIP_COST = 2.0 * (sg.FEE + sg.SLIP)
+    sg.ENTRY_MODE = args.entry
 
 
 # ---------------------------------------------------------------------------#
@@ -52,7 +60,7 @@ def _apply_costs(fee: Optional[float], slip: Optional[float]) -> None:
 # ---------------------------------------------------------------------------#
 
 def cmd_signal(args: argparse.Namespace) -> int:
-    _apply_costs(args.fee, args.slip)
+    _apply_options(args)
     now = int(time.time() * 1000)
     try:
         daily = market_data.fetch_klines(
@@ -96,6 +104,34 @@ def _day_groups(bars5: list[dict[str, Any]]) -> dict[int, list[int]]:
     return groups
 
 
+def _find_pullback(
+    bars5: list[dict[str, Any]], i: int, side: str, cancel_level: float
+) -> tuple[Optional[int], str]:
+    """Cari bar entry untuk mode pullback setelah setup di bar i.
+
+    Scan bar i+1 .. i+PULLBACK_MAX_BARS (tanpa lookahead ke data yang belum ada):
+      - close menembus cancel_level (VWAP ± 1 ATR saat setup = breakdown) → "invalid"
+      - LONG: close ≤ VWAP-20 saat itu (retest) → entry bar berikutnya (open[j+1])
+      - SHORT: close ≥ VWAP-20 saat itu → entry bar berikutnya
+      - tak kena dalam jendela → "expired"
+    Mengembalikan (indeks bar entry, status).
+    """
+    max_j = min(i + sg.PULLBACK_MAX_BARS, len(bars5) - 2)
+    for j in range(i + 1, max_j + 1):
+        c = bars5[j]["close"]
+        if side == "LONG":
+            if c < cancel_level:
+                return None, "invalid"
+            if c <= sg.vwap20_at(bars5, j):
+                return j + 1, "ok"
+        else:
+            if c > cancel_level:
+                return None, "invalid"
+            if c >= sg.vwap20_at(bars5, j):
+                return j + 1, "ok"
+    return None, "expired"
+
+
 def run_backtest(
     daily: list[dict[str, Any]],
     bars5: list[dict[str, Any]],
@@ -113,6 +149,8 @@ def run_backtest(
     baseline: list[float] = []
     bias_cache: dict[int, Any] = {}
     days_used = 0
+    expired = 0
+    invalidated = 0
 
     for day in sorted(groups):
         day_start = day * DAY_MS
@@ -140,6 +178,20 @@ def run_backtest(
             sig = sg.compute_signal(bias, window, now_ms=bars5[i]["closeTime"])
             if sig.side == "FLAT":
                 continue
+
+            # --- pemilihan bar entry sesuai mode ---
+            if sg.ENTRY_MODE == "chase":
+                trade_bar = i + 1  # mode lama: langsung open bar berikutnya
+            else:
+                trade_bar, status = _find_pullback(bars5, i, sig.side, sig.cancel_level)
+                if status == "invalid":
+                    invalidated += 1
+                    continue
+                if status == "expired":
+                    expired += 1
+                    continue
+
+            e, x = bars5[trade_bar]["open"], bars5[trade_bar]["close"]
             if e <= 0:
                 continue
             gross = (x - e) / e if sig.side == "LONG" else (e - x) / e
@@ -153,7 +205,11 @@ def run_backtest(
                 }
             )
 
-    return _summarize(trades, baseline, days_used, len(bars5), symbol)
+    out = _summarize(trades, baseline, days_used, len(bars5), symbol)
+    out["expired"] = expired
+    out["invalidated"] = invalidated
+    out["pullback_mode"] = sg.ENTRY_MODE == "pullback"
+    return out
 
 
 def _summarize(
@@ -222,18 +278,26 @@ def format_backtest(r: dict[str, Any], *, market: str) -> str:
         return "\n".join(L)
     L.append(f" Periode : {r['days']} hari · {r['bars']} bar 5m")
     L.append(f" Biaya   : {r['cost_pct']:.3f}% round-trip (2×[{sg.FEE:g} + {sg.SLIP:g}])")
+    extra = ""
+    if r.get("pullback_mode"):
+        extra = (f" · kedaluwarsa {r.get('expired', 0)} "
+                 f"· batal struktur {r.get('invalidated', 0)}")
     if r["n"] == 0:
-        L.append(" Sinyal  : 0 trade lolos gerbang — tidak ada setup terkonfirmasi.")
+        L.append(f" Sinyal  : 0 trade lolos gerbang — tidak ada setup terkonfirmasi{extra}.")
         if r.get("baseline_n"):
             L.append(f" Baseline always-LONG: win {r['baseline_hit'] * 100:.1f}% · "
                      f"net total {r['baseline_net_total_pct']:+.1f}%")
         L.append("-" * 64)
-        L.append(" VERDICT : periode ini tidak menghasilkan setup; tidak trade = benar.")
+        if extra and (r.get("expired", 0) + r.get("invalidated", 0)) > 0:
+            L.append(" VERDICT : ada setup tapi tak ada pullback valid — "
+                     "tidak trade = keputusan benar.")
+        else:
+            L.append(" VERDICT : periode ini tidak menghasilkan setup; tidak trade = benar.")
         L.append("=" * 64)
         return "\n".join(L)
 
     L.append(f" Sinyal  : {r['n']} trade (LONG {r['long_n']} · SHORT {r['short_n']}) "
-             f"— {r['trade_share'] * 100:.1f}% dari bar")
+             f"— {r['trade_share'] * 100:.1f}% dari bar{extra}")
     sh = f" · short {r['short_hit'] * 100:.1f}%" if r["short_hit"] is not None else ""
     lh = f"long {r['long_hit'] * 100:.1f}%" if r["long_hit"] is not None else ""
     L.append(f" Win rate: {r['hit'] * 100:.1f}% gross ({lh}{sh})")
@@ -278,10 +342,13 @@ def _synthetic_universe(days: int, seed: int = 7) -> tuple[list[dict], list[dict
     k = 0
     while t < end_ms:
         z = rng.gauss(0.0, 1.0)
-        r = 0.0003 + 0.0006 * z
-        if k % 40 == 0:
-            r += 0.0018  # spike searah → skew positif
         phase = k % 40
+        if phase == 0:
+            r = 0.0003 + 0.0006 * z + 0.0018   # spike searah → RVOL + skew positif
+        elif phase in (3, 4, 5):
+            r = -0.00055 + 0.0006 * z          # retracement balik ke value (pullback)
+        else:
+            r = 0.0003 + 0.0006 * z
         vol_mult = 3.0 if phase in (0, 1, 2) else 1.0  # burst RVOL
         v = 800.0 * vol_mult * (1 + 0.2 * abs(z))
         o = price
@@ -305,7 +372,7 @@ def _synthetic_universe(days: int, seed: int = 7) -> tuple[list[dict], list[dict
 
 
 def cmd_backtest(args: argparse.Namespace) -> int:
-    _apply_costs(args.fee, args.slip)
+    _apply_options(args)
     now = int(time.time() * 1000)
     start = now - args.days * DAY_MS
 
@@ -363,13 +430,23 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     from sig5m import selftest as st2
 
     st2()
-    print("--- backtest (synthetic) ---")
+    print("--- backtest (synthetic, mode pullback) ---")
     daily, bars5 = _synthetic_universe(7)
     r = run_backtest(daily, bars5, symbol="SYNTH")
     assert r["ok"], r
-    assert r.get("n", 0) > 0, f"backtest synthetic tidak menghasilkan trade: {r}"
+    assert r.get("n", 0) > 0, f"backtest pullback tidak menghasilkan trade: {r}"
     assert 0.0 < r["hit"] <= 1.0
+    assert r.get("pullback_mode") is True
     print(format_backtest(r, market="synthetic"))
+
+    print("--- backtest (synthetic, mode chase) ---")
+    sg.ENTRY_MODE = "chase"
+    r2 = run_backtest(daily, bars5, symbol="SYNTH")
+    sg.ENTRY_MODE = "pullback"
+    assert r2["ok"] and r2.get("n", 0) > 0, f"mode chase rusak: {r2}"
+    assert r2.get("pullback_mode") is False
+    print(f"chase mode OK: {r2['n']} trade, win {r2['hit'] * 100:.1f}% gross")
+
     print("fp5m selftest OK — semua layer lolos")
     return 0
 
@@ -391,6 +468,10 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--market", choices=["spot", "futures"], default="spot")
         sp.add_argument("--fee", type=float, default=None, help="override config.FEE (satu sisi)")
         sp.add_argument("--slip", type=float, default=None, help="override config.SLIP (satu sisi)")
+        sp.add_argument(
+            "--entry", choices=["pullback", "chase"], default="pullback",
+            help="mode entry: pullback (default, tunggu retest VWAP) | chase (mode lama)",
+        )
 
     ps = sub.add_parser("signal", help="sinyal live sekarang (fixed 5 menit)")
     _common(ps)
