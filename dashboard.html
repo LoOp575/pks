@@ -169,6 +169,8 @@
         <input id="scanList" style="width:100%" spellcheck="false"
           value="BTCUSDT, ETHUSDT, BNBUSDT, SOLUSDT, XRPUSDT, DOGEUSDT, ADAUSDT, AVAXUSDT, LINKUSDT, DOTUSDT, LTCUSDT, ATOMUSDT, NEARUSDT, ARBUSDT, OPUSDT, INJUSDT, SUIUSDT, APTUSDT, FILUSDT, TRXUSDT"></div>
       <button id="scanRun" class="primary">🔍 Scan sekarang</button>
+      <button id="scanFull" style="background:#6e40c9;border-color:#8957e5"
+        title="scan SEMUA pasangan USDT di Binance (±3–5 menit, ada progres)">🌐 SEMUA koin</button>
       <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px">
         <input type="checkbox" id="autoScan" checked> auto tiap 10 mnt 🔔</label>
       <span id="autoScanInfo" style="color:var(--muted);font-size:11px;align-self:flex-end;padding-bottom:9px"></span>
@@ -452,6 +454,8 @@ function verdictBadge(side) {
 }
 const AUTO_MS = 600000; // 10 menit
 let autoTimer = null, lastReady = new Set();
+let lastMode = "watch"; // mode auto-scan terakhir: watch | full
+let pollTimer = null;
 
 function beep() {
   try { // dua nada naik — penanda koin BARU siap entry
@@ -476,7 +480,7 @@ function scheduleAuto() {
   const info = $("autoScanInfo");
   if (!$("autoScan").checked) { info.textContent = ""; return; }
   const next = Date.now() + AUTO_MS;
-  autoTimer = setTimeout(() => runScan(), AUTO_MS);
+  autoTimer = setTimeout(() => (lastMode === "full" ? runFullScan() : runScan()), AUTO_MS);
   info.textContent = "↻ berikutnya " + new Date(next).toLocaleTimeString("id-ID");
 }
 
@@ -501,6 +505,7 @@ function updateAlerts(j) {
 }
 
 async function runScan() {
+  lastMode = "watch";
   const btn = $("scanRun"), st = $("scanStatus");
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; } // hindari tabrakan
   const n = $("scanList").value.split(/[\s,]+/).filter(Boolean).length;
@@ -520,8 +525,47 @@ async function runScan() {
   btn.disabled = false;
   scheduleAuto();
 }
+
+async function runFullScan() {
+  lastMode = "full";
+  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+  if (pollTimer) return; // sudah jalan — biarkan polling lanjut
+  const st = $("scanStatus");
+  st.innerHTML = `<span class="spin"></span> memulai scan SEMUA koin…`;
+  try {
+    const r = await fetch(`/api/scan/start?market=${state.market}`).then(x => x.json());
+    if (!r.ok) { st.textContent = "gagal mulai: " + (r.error || "?"); scheduleAuto(); return; }
+    pollScan();
+  } catch (e) { st.textContent = "error: " + e.message; scheduleAuto(); }
+}
+
+function stopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+
+function pollScan() {
+  if (pollTimer) return;
+  pollTimer = setInterval(async () => {
+    try {
+      const j = await fetch("/api/scan/status").then(x => x.json());
+      if (!j.ok) throw new Error(j.error || "status gagal");
+      renderScan(j);
+      updateAlerts(j);
+      const el = Math.floor((Date.now() - (j.startedAt || Date.now())) / 1000);
+      const t = `${Math.floor(el / 60)}:${String(el % 60).padStart(2, "0")}`;
+      $("scanStatus").innerHTML = j.running
+        ? `<span class="spin"></span> 🌐 ${j.done}/${j.total} koin · <b style="color:${j.ready ? "var(--green)" : "inherit"}">${j.ready} siap</b> · ${t}`
+        : (j.ready > 0
+            ? `<b style="color:var(--green)">${j.ready} SIAP ENTRY</b> dari ${j.total} koin (SEMUA) · ${t}`
+            : `0 siap entry dari ${j.total} koin (SEMUA) · ${t}`);
+      if (!j.running) { stopPoll(); scheduleAuto(); }
+    } catch (e) { stopPoll(); $("scanStatus").textContent = "error polling: " + e.message; scheduleAuto(); }
+  }, 1500);
+}
 function renderScan(j) {
-  const rows = j.results.map(r => {
+  const rank = r => (r.side === "LONG" || r.side === "SHORT") ? 0
+    : (r.side === "ERROR" || r.side === "NO_DATA") ? 1 : 2;
+  const list = (j.results || []).slice().sort((a, b) => rank(a) - rank(b)
+    || Math.abs((b.p_final ?? 0.5) - 0.5) - Math.abs((a.p_final ?? 0.5) - 0.5));
+  const rows = list.map(r => {
     const ready = r.side === "LONG" || r.side === "SHORT";
     const cls = ready ? (r.side === "LONG" ? "s-long" : "s-short")
       : (r.side === "ERROR" || r.side === "NO_DATA") ? "s-err" : "";
@@ -589,11 +633,16 @@ function setSymbol(sym) {
 $("btnRefresh").onclick = refresh;
 $("btRun").onclick = runBacktest;
 $("scanRun").onclick = runScan;
+$("scanFull").onclick = runFullScan;
 $("autoScan").addEventListener("change", () => {
   scheduleAuto();
-  if ($("autoScan").checked) runScan(); // nyalakan → langsung scan sekali
+  if ($("autoScan").checked) lastMode === "full" ? runFullScan() : runScan();
 });
-scheduleAuto(); // jadwalkan auto-scan pertama (10 menit setelah halaman dibuka)
+scheduleAuto(); // jadwalkan auto-scan pertama
+// lanjutkan scan penuh yang masih berjalan (mis. tab dibuka ulang)
+fetch("/api/scan/status").then(r => r.json()).then(j => {
+  if (j.ok && j.running) { lastMode = "full"; pollScan(); }
+}).catch(() => {});
 $("sym").addEventListener("change", e => setSymbol(e.target.value));
 $("mkt").addEventListener("change", e => { state.market = e.target.value; refresh(); });
 document.querySelectorAll("#chips .chip").forEach(ch =>
