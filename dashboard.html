@@ -284,9 +284,16 @@ function vwapSeries(cs) {
 
 function drawChart(canvas, cs, opt) {
   const dpr = window.devicePixelRatio || 1;
-  const w = canvas.clientWidth, h = parseInt(canvas.getAttribute("height"), 10);
+  // Tinggi logis DIKUNCI di dataset. Atribut height ikut tertulis saat
+  // canvas.width/height diset — kalau dibaca balik tiap refresh, di layar
+  // retina (dpr>1) tingginya dobel terus → chart "memperbesar sendiri".
+  const h = Number(canvas.dataset.h || canvas.getAttribute("height"));
+  canvas.dataset.h = h;
+  const w = canvas.clientWidth;
   if (!w || w < 80 || !h) return; // layout belum siap — jangan gambar
-  canvas.width = w * dpr; canvas.height = h * dpr;
+  canvas.style.height = h + "px";  // kunci tinggi CSS → stabil lintas refresh
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
