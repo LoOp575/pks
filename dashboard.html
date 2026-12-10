@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FP5M — Dashboard Analisis</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d; --text: #e6edf3;
+    --muted: #8b949e; --green: #2ebd85; --red: #e34d59; --yellow: #f0b90b;
+    --blue: #58a6ff; --orange: #f0883e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+           padding: 12px 16px; background: var(--panel);
+           border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 16px; margin: 0 12px 0 0; color: var(--yellow); letter-spacing: 1px; }
+  input, select, button { background: #0d1117; color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+  button { cursor: pointer; background: #21262d; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: #238636; border-color: #2ea043; }
+  .chip { padding: 4px 9px; border-radius: 14px; background: #21262d;
+          border: 1px solid var(--border); cursor: pointer; font-size: 12px; }
+  .chip:hover { border-color: var(--muted); }
+  .badge { padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 700; }
+  .badge.live { background: #1f6f3f; color: #d3ffd8; }
+  .badge.synthetic { background: #7a4a12; color: #ffe3b3; }
+  .grow { flex: 1; }
+  #err { display: none; background: #6e1d24; color: #ffd7da; padding: 8px 16px; }
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 12px; padding: 12px 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--border);
+           border-radius: 10px; padding: 14px; }
+  .panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+              color: var(--muted); margin: 0 0 10px; }
+  .card { border-radius: 10px; padding: 14px; border: 2px solid var(--border);
+          background: #0d1117; }
+  .card.long  { border-color: var(--green); }
+  .card.short { border-color: var(--red); }
+  .card .verdict { font-size: 22px; font-weight: 800; margin-bottom: 6px; }
+  .card.long .verdict  { color: var(--green); }
+  .card.short .verdict { color: var(--red); }
+  .card.flat .verdict  { color: var(--muted); font-size: 17px; }
+  .kv { display: flex; justify-content: space-between; padding: 4px 0;
+        border-bottom: 1px dashed #21262d; font-size: 13px; }
+  .kv:last-child { border-bottom: 0; }
+  .kv b { font-variant-numeric: tabular-nums; }
+  .reasons { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
+  .reasons li { padding: 3px 0; color: var(--muted); }
+  .reasons li.ok::before { content: "✓ "; color: var(--green); }
+  .reasons li.no::before { content: "✗ "; color: var(--red); }
+  .big { font-size: 17px; font-weight: 700; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tag { font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 700; }
+  .tag.long { background: #1f6f3f; color: #d3ffd8; }
+  .tag.short { background: #7a2430; color: #ffd7da; }
+  .tag.neutral { background: #30363d; color: var(--muted); }
+  .tag.watch { background: #7a4a12; color: #ffe3b3; }
+  .zones { display: flex; height: 22px; border-radius: 6px; overflow: hidden;
+           margin: 8px 0 4px; font-size: 10px; font-weight: 700; }
+  .zones div { display: flex; align-items: center; justify-content: center; color: #0d1117; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+  .metric { font-size: 12.5px; }
+  .metric .m-label { color: var(--muted); }
+  .metric .m-val { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .metric .m-val.good { color: var(--green); }
+  .metric .m-val.bad  { color: var(--red); }
+  .metric .m-val.warn { color: var(--orange); }
+  .notes { font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .notes div { padding: 3px 0; border-top: 1px solid #21262d; }
+  .chartwrap { position: relative; }
+  canvas { width: 100%; display: block; }
+  #tip { position: absolute; pointer-events: none; display: none; z-index: 4;
+         background: #010409ee; border: 1px solid var(--border); border-radius: 6px;
+         padding: 6px 9px; font-size: 12px; white-space: nowrap;
+         font-variant-numeric: tabular-nums; }
+  .full { grid-column: 1 / -1; }
+  pre.report { background: #010409; border: 1px solid var(--border); border-radius: 8px;
+               padding: 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5;
+               color: #c9d1d9; }
+  .bt-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin-bottom: 10px; }
+  .bt-form label { font-size: 11px; color: var(--muted); display: block; margin-bottom: 3px; }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid #fff;
+          border-top-color: transparent; border-radius: 50%; animation: r .8s linear infinite; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  footer { color: var(--muted); font-size: 11.5px; padding: 4px 16px 16px; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>FP5M · ANALISIS</h1>
+  <input id="sym" value="BTCUSDT" size="10" spellcheck="false">
+  <div class="row" id="chips">
+    <span class="chip">BTCUSDT</span><span class="chip">ETHUSDT</span>
+    <span class="chip">SOLUSDT</span><span class="chip">BNBUSDT</span>
+    <span class="chip">XRPUSDT</span>
+  </div>
+  <select id="mkt"><option value="spot">spot</option><option value="futures">futures</option></select>
+  <span class="badge live" id="src">…</span>
+  <span class="grow"></span>
+  <label style="font-size:12px;color:var(--muted)"><input type="checkbox" id="auto" checked> auto 60s</label>
+  <button id="btnRefresh" class="primary">↻ Refresh</button>
+</header>
+<div id="err"></div>
+
+<main>
+  <!-- KARTU SINYAL -->
+  <section class="panel">
+    <h2>Kartu Sinyal (eksekusi manual)</h2>
+    <div class="card flat" id="card"><div class="verdict">memuat…</div></div>
+    <div class="notes" id="econ"></div>
+  </section>
+
+  <!-- CHART 5M -->
+  <section class="panel">
+    <h2>Chart 5 menit + VWAP-20 <span id="px" style="color:var(--yellow)"></span></h2>
+    <div class="chartwrap">
+      <canvas id="c5" height="300"></canvas>
+      <div id="tip"></div>
+    </div>
+  </section>
+
+  <!-- BIAS 1D -->
+  <section class="panel">
+    <h2>Bias 1 hari (Fokker–Planck)</h2>
+    <div class="row" id="regime"></div>
+    <div class="zones" id="zones"></div>
+    <div class="grid2" id="biasMetrics" style="margin-top:8px"></div>
+    <div class="notes" id="biasNotes"></div>
+  </section>
+
+  <!-- TRIGGER 5M -->
+  <section class="panel">
+    <h2>Trigger 5 menit</h2>
+    <div class="grid2" id="trigMetrics"></div>
+    <div class="notes" id="trigNotes"></div>
+  </section>
+
+  <!-- CHART 1D -->
+  <section class="panel">
+    <h2>Chart 1 hari (konteks trend)</h2>
+    <div class="chartwrap"><canvas id="c1" height="180"></canvas></div>
+  </section>
+
+  <!-- BACKTEST -->
+  <section class="panel full">
+    <h2>Backtest (walk-forward, tanpa lookahead)</h2>
+    <div class="bt-form">
+      <div><label>hari</label><input id="btDays" type="number" value="30" min="5" max="90" style="width:70px"></div>
+      <div><label>hold (menit)</label><input id="btHold" type="number" value="5" min="5" max="60" step="5" style="width:70px"></div>
+      <div><label>sisi</label><select id="btSide"><option>both</option><option>long</option><option>short</option></select></div>
+      <div><label>fee / slip (satu sisi)</label>
+        <input id="btFee" value="0.0002" style="width:80px"> <input id="btSlip" value="0.0001" style="width:80px"></div>
+      <button id="btRun" class="primary">▶ Jalankan Backtest</button>
+      <span id="btStatus" style="color:var(--muted);font-size:12px"></span>
+    </div>
+    <pre class="report" id="btOut">— belum dijalankan —</pre>
+  </section>
+</main>
+
+<footer>
+  Data: Binance public API (gratis) · badge <b>SYNTHETIC</b> = live gagal/jaringan terblokir, data simulasi berlabel —
+  bukan harga asli. Research tool, bukan nasihat keuangan.
+</footer>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const state = { symbol: "BTCUSDT", market: "spot", ov: null, timer: null };
+
+// ---------- util ----------
+const fmtP = p => p >= 1000 ? p.toFixed(2) : p >= 1 ? p.toFixed(4) : p.toFixed(6);
+const pct = (x, d = 2) => (x * 100).toFixed(d) + "%";
+const sgn = (x, d = 3) => (x >= 0 ? "+" : "") + (x * 100).toFixed(d) + "%";
+const fmtT = ms => new Date(ms).toLocaleString("id-ID",
+  { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+
+function showErr(msg) {
+  const e = $("err");
+  if (!msg) { e.style.display = "none"; return; }
+  e.textContent = "⚠ " + msg; e.style.display = "block";
+}
+
+// ---------- kartu sinyal ----------
+function renderCard(ov) {
+  const s = ov.signal, c = $("card");
+  let html = "";
+  if (s.side === "FLAT") {
+    c.className = "card flat";
+    html = `<div class="verdict">FLAT — tidak trade</div>
+      <ul class="reasons">${s.reasons.map(r => `<li class="no">${r}</li>`).join("")}</ul>`;
+  } else {
+    c.className = "card " + (s.side === "LONG" ? "long" : "short");
+    const cd = s.card;
+    html = `<div class="verdict">${s.side} · p_final ${s.p_final.toFixed(3)}</div>
+      <div class="kv"><span>konfirmasi 1D / 5m</span><b>${s.p_dir_1d.toFixed(3)} / ${s.p_trigger_up.toFixed(3)}</b></div>
+      <div style="margin-top:10px" class="big">${cd.action} — limit ${cd.action === "BELI" ? "≤" : "≥"} ${fmtP(cd.limit_price)}</div>
+      <div class="kv"><span>harga sekarang</span><b>${fmtP(s.entry_price)}</b></div>
+      <div class="kv"><span>batal bila close ${cd.action === "BELI" ? "<" : ">"} ${fmtP(cd.cancel_price)} (VWAP±1ATR)</span></div>
+      <div class="kv"><span>deadline</span><b>${fmtT(cd.deadline_ms)}</b></div>
+      <div class="kv"><span>exit acuan</span><b>+${cd.hold_minutes} menit (atau TP/SL manual)</b></div>
+      <ul class="reasons">${s.reasons.map(r => `<li class="ok">${r}</li>`).join("")}</ul>`;
+  }
+  html += `<div class="notes" style="margin-top:10px">
+      <div>break-even win rate: <b>${(s.break_even_p * 100).toFixed(1)}%</b> ·
+           EV est: <b style="color:${s.ev_est_pct >= 0 ? "var(--green)" : "var(--red)"}">${sgn(s.ev_est_pct / 100, 4)}</b> ·
+           biaya RT: ${s.required_move_pct}%</div></div>`;
+  c.innerHTML = html;
+
+  const b = ov.bias;
+  $("econ").innerHTML =
+    `<div>σ harian ${pct(b.params.sigma_d)} → σ_5m ${b.sigma_5m_pct.toFixed(3)}% · edge ${b.edge_5m.toFixed(4)}σ (P_dir_5m ${pct(b.p_dir_5m, 1)})</div>`;
+}
+
+// ---------- bias 1D ----------
+function renderBias(ov) {
+  const b = ov.bias, tone = b.regime_tone;
+  const toneCls = { long: "long", avoid: "short", neutral: "neutral", watch: "watch" }[tone] || "neutral";
+  $("regime").innerHTML =
+    `<span class="tag ${toneCls}">${b.regimeLabel}</span>
+     <span style="color:var(--muted);font-size:12px">${b.regimeSummary}</span>`;
+
+  const down = b.p_downside * 100, stab = b.p_stable * 100, up = b.p_upside * 100;
+  $("zones").innerHTML =
+    `<div style="width:${down}%;background:#e34d59">↓${down.toFixed(0)}%</div>
+     <div style="width:${stab}%;background:#6e7681;color:#fff">↔${stab.toFixed(0)}%</div>
+     <div style="width:${up}%;background:#2ebd85">↑${up.toFixed(0)}%</div>`;
+
+  const p = b.params;
+  const m = (label, val, cls = "") =>
+    `<div class="metric"><div class="m-label">${label}</div><div class="m-val ${cls}">${val}</div></div>`;
+  const instCls = p.bias_instab <= 55 ? "good" : "bad";
+  const orgCls = p.org_growth <= 0.9 ? "good" : "bad";
+  $("biasMetrics").innerHTML =
+    m("drift μ / hari", sgn(p.mu_flow)) +
+    m("vol σ / hari", pct(p.sigma_d)) +
+    m("P(besok naik)", pct(b.p_dir_1d, 1), b.p_dir_1d >= 0.5 ? "good" : "warn") +
+    m("P(crash 7d)", pct(b.p_crash_7d, 1), b.p_crash_7d >= 0.15 ? "bad" : "good") +
+    m("instabilitas arah", p.bias_instab.toFixed(0) + "/100", instCls) +
+    m("euforia volume", p.org_growth.toFixed(2), orgCls) +
+    m("taker-buy 30d", pct(p.buy_share, 1)) +
+    m("anchor VWAP20", sgn(p.x_vwap));
+  $("biasNotes").innerHTML = b.notes.map(n => `<div>• ${n}</div>`).join("");
+}
+
+// ---------- trigger 5M ----------
+function renderTrigger(ov) {
+  const t = ov.trigger, side = ov.signal.side;
+  const m = (label, val, cls = "") =>
+    `<div class="metric"><div class="m-label">${label}</div><div class="m-val ${cls}">${val}</div></div>`;
+  const skewOk = side === "SHORT" ? t.skew <= -0.2 : t.skew >= 0.2;
+  const rvolOk = t.vol_ratio >= 1.5;
+  const momOk = Math.abs(t.mom_n) >= 0.2;
+  $("trigMetrics").innerHTML =
+    m("skew 20 bar (thr ±0.2)", t.skew.toFixed(2), side === "FLAT" ? "" : (skewOk ? "good" : "bad")) +
+    m("RVOL (thr ≥1.5)", t.vol_ratio.toFixed(2), rvolOk ? "good" : "bad") +
+    m("momentum 30m", sgn(t.mom), momOk ? "good" : "warn") +
+    m("mom_n (thr |0.2|)", t.mom_n.toFixed(2), momOk ? "good" : "bad") +
+    m("taker imbalance 1j", t.v_rem.toFixed(2), t.v_rem > 0.05 ? "good" : t.v_rem < -0.05 ? "bad" : "") +
+    m("jarak ke VWAP", t.vwap_dist_atr.toFixed(2) + " ATR") +
+    m("ATR14 5m", fmtP(t.atr14)) +
+    m("harga", fmtP(t.price));
+  $("trigNotes").innerHTML =
+    `<div>VWAP-20 5m: <b>${fmtP(t.vwap20)}</b> · baseline vol ${t.bars} bar ·
+      ${rvolOk ? "partisipasi SUDAH spike" : "partisipasi belum spike (nunggu RVOL)"}</div>`;
+}
+
+// ---------- chart ----------
+function vwapSeries(cs) {
+  const out = new Array(cs.length).fill(null);
+  let sumPV = 0, sumV = 0;
+  for (let i = 0; i < cs.length; i++) {
+    const c = cs[i], tp = (c.h + c.l + c.c) / 3 * c.v;
+    sumPV += tp; sumV += c.v;
+    if (i >= 20) { const o = cs[i - 20]; sumPV -= (o.h + o.l + o.c) / 3 * o.v; sumV -= o.v; }
+    if (i >= 19 && sumV > 0) out[i] = sumPV / sumV;
+  }
+  return out;
+}
+
+function drawChart(canvas, cs, opt) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = parseInt(canvas.getAttribute("height"), 10);
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (!cs || cs.length < 5) return;
+
+  const padL = 6, padR = 64, padT = 10, padB = 20;
+  let lo = Infinity, hi = -Infinity;
+  cs.forEach(c => { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); });
+  const vw = vwapSeries(cs);
+  vw.forEach(v => { if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } });
+  const pad = (hi - lo) * 0.06 || 1; lo -= pad; hi += pad;
+
+  const X = i => padL + (w - padL - padR) * (i / (cs.length - 1));
+  const Y = p => padT + (h - padT - padB) * (1 - (p - lo) / (hi - lo));
+
+  // grid + y labels
+  ctx.font = "10px sans-serif"; ctx.fillStyle = "#484f58"; ctx.strokeStyle = "#21262d";
+  for (let g = 0; g <= 4; g++) {
+    const p = lo + (hi - lo) * g / 4, y = Y(p);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillText(fmtP(p), w - padR + 6, y + 3);
+  }
+  // x labels
+  ctx.fillStyle = "#484f58";
+  const step = Math.ceil(cs.length / 6);
+  for (let i = 0; i < cs.length; i += step) {
+    const d = new Date(cs[i].t);
+    const lbl = opt.day ? `${d.getDate()}/${d.getMonth() + 1}`
+      : d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+    ctx.fillText(lbl, X(i) - 12, h - 6);
+  }
+
+  // candles
+  const bw = Math.max(1.5, (w - padL - padR) / cs.length * 0.65);
+  cs.forEach((c, i) => {
+    const up = c.c >= c.o;
+    ctx.strokeStyle = ctx.fillStyle = up ? "#2ebd85" : "#e34d59";
+    const x = X(i);
+    ctx.beginPath(); ctx.moveTo(x, Y(c.h)); ctx.lineTo(x, Y(c.l)); ctx.stroke();
+    const y1 = Y(Math.max(c.o, c.c)), y2 = Y(Math.min(c.o, c.c));
+    ctx.fillRect(x - bw / 2, y1, bw, Math.max(1, y2 - y1));
+  });
+
+  // vwap line
+  ctx.strokeStyle = "#f0b90b"; ctx.lineWidth = 1.4; ctx.beginPath();
+  let started = false;
+  vw.forEach((v, i) => {
+    if (v == null) return;
+    const x = X(i), y = Y(v);
+    if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+  });
+  ctx.stroke(); ctx.lineWidth = 1;
+
+  // last price
+  const last = cs[cs.length - 1], ly = Y(last.c);
+  ctx.strokeStyle = "#58a6ff"; ctx.setLineDash([4, 4]);
+  ctx.beginPath(); ctx.moveTo(padL, ly); ctx.lineTo(w - padR, ly); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#58a6ff"; ctx.fillRect(w - padR, ly - 8, padR, 16);
+  ctx.fillStyle = "#0d1117"; ctx.fillText(fmtP(last.c), w - padR + 4, ly + 3);
+
+  canvas._meta = { cs, X, Y, padL, padR, w };
+}
+
+function bindTip(canvas, tip, day) {
+  canvas.addEventListener("mousemove", e => {
+    const meta = canvas._meta; if (!meta) return;
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const { cs, padL, w } = meta;
+    const frac = (x - padL) / (w - padL - 64);
+    const i = Math.round(frac * (cs.length - 1));
+    if (i < 0 || i >= cs.length) { tip.style.display = "none"; return; }
+    const c = cs[i], d = new Date(c.t);
+    tip.innerHTML = `<b>${d.toLocaleString("id-ID")}</b><br>
+      O ${fmtP(c.o)} · H ${fmtP(c.h)}<br>L ${fmtP(c.l)} · C ${fmtP(c.c)}<br>
+      vol ${c.v.toFixed(1)}`;
+    tip.style.display = "block";
+    tip.style.left = Math.min(x + 14, r.width - 150) + "px";
+    tip.style.top = (e.clientY - r.top + 10) + "px";
+  });
+  canvas.addEventListener("mouseleave", () => tip.style.display = "none");
+}
+
+// ---------- overview ----------
+async function loadOverview() {
+  try {
+    const url = `/api/overview?symbol=${state.symbol}&market=${state.market}`;
+    const r = await fetch(url);
+    const ov = await r.json();
+    if (!ov.ok) { showErr(ov.error || "overview gagal"); return; }
+    showErr(null);
+    state.ov = ov;
+    const badge = $("src");
+    badge.textContent = ov.source === "live" ? "● LIVE" : "● SYNTHETIC";
+    badge.className = "badge " + (ov.source === "live" ? "live" : "synthetic");
+    badge.title = ov.source;
+    $("px").textContent = "· " + ov.symbol + " " + fmtP(ov.chart.m5.at(-1).c);
+    renderCard(ov); renderBias(ov); renderTrigger(ov);
+    drawChart($("c5"), ov.chart.m5, {});
+    drawChart($("c1"), ov.chart.d1, { day: true });
+  } catch (e) { showErr("fetch overview gagal: " + e.message); }
+}
+
+// ---------- backtest ----------
+async function runBacktest() {
+  const btn = $("btRun"), st = $("btStatus");
+  btn.disabled = true; st.innerHTML = `<span class="spin"></span> jalan… (biasanya 2–10 dtk)`;
+  try {
+    const q = new URLSearchParams({
+      symbol: state.symbol, market: state.market,
+      days: $("btDays").value, hold: $("btHold").value,
+      side: $("btSide").value, fee: $("btFee").value, slip: $("btSlip").value,
+    });
+    const r = await fetch("/api/backtest?" + q);
+    const j = await r.json();
+    $("btOut").textContent = j.ok ? j.report : ("GAGAL: " + (j.error || "unknown"));
+    let econ = "";
+    if (j.economics && j.economics.breakEvenP != null) {
+      econ = `\n Ekonomi : σ_hold ${j.economics.sigmaHoldPct}% → |gerak|/trade ` +
+             `${j.economics.avgMovePct}% vs biaya ${j.economics.costPct}%` +
+             (j.economics.impossible ? ` · ⚠ break-even ${(j.economics.breakEvenP * 100).toFixed(1)}% > 100%`
+                                     : ` · break-even ${(j.economics.breakEvenP * 100).toFixed(1)}%`);
+      $("btOut").textContent += econ;
+    }
+    st.textContent = "selesai · source: " + j.source;
+  } catch (e) { st.textContent = "error: " + e.message; }
+  btn.disabled = false;
+}
+
+// ---------- wiring ----------
+function refresh() { loadOverview(); }
+function setSymbol(sym) {
+  state.symbol = sym.toUpperCase(); $("sym").value = state.symbol;
+  const u = new URL(location); u.searchParams.set("symbol", state.symbol);
+  history.replaceState(null, "", u);
+  refresh();
+}
+$("btnRefresh").onclick = refresh;
+$("btRun").onclick = runBacktest;
+$("sym").addEventListener("change", e => setSymbol(e.target.value));
+$("mkt").addEventListener("change", e => { state.market = e.target.value; refresh(); });
+document.querySelectorAll("#chips .chip").forEach(ch =>
+  ch.onclick = () => setSymbol(ch.textContent));
+$("auto").addEventListener("change", e => {
+  if (state.timer) clearInterval(state.timer);
+  if (e.target.checked) state.timer = setInterval(refresh, 60000);
+});
+let rz; window.addEventListener("resize", () => {
+  clearTimeout(rz); rz = setTimeout(() => {
+    if (state.ov) {
+      drawChart($("c5"), state.ov.chart.m5, {});
+      drawChart($("c1"), state.ov.chart.d1, { day: true });
+    }
+  }, 150);
+});
+bindTip($("c5"), $("tip"), false);
+
+const urlSym = new URL(location).searchParams.get("symbol");
+if (urlSym) state.symbol = urlSym.toUpperCase();
+$("sym").value = state.symbol;
+state.timer = setInterval(refresh, 60000);
+refresh();
+</script>
+</body>
+</html>
