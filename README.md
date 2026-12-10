@@ -71,7 +71,10 @@ python3 dashboard.py --demo --port 8080 # paksa data sintetis (uji UI tanpa inte
 python3 dashboard.py --selftest         # uji payload API
 
 # Isi dashboard: kartu sinyal (eksekusi manual) · chart 5m + VWAP-20 & chart 1d ·
-# panel bias 1D (regime/zona/gate) · panel trigger 5M · runner backtest inline.
+# panel bias 1D (regime/zona/gate) · panel trigger 5M · runner backtest inline ·
+# scanner multi-coin (klik "Scan sekarang": watchlist → verdict per koin,
+# yang LONG/SHORT diurutkan terkuat di atas lengkap dengan titik entrynya).
+# Endpoint: GET /api/scan?symbols=BTCUSDT,ETHUSDT,...&market=spot (maks 30 koin).
 # Data: Binance public API gratis; bila live gagal → badge SYNTHETIC (data
 # simulasi berlabel, bukan harga asli — tidak pernah pura-pura live).
 
