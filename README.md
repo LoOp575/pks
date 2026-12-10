@@ -77,6 +77,10 @@ python3 dashboard.py --selftest         # uji payload API
 # Auto-scan tiap 10 menit (checkbox 🔔): scan berkala otomatis + bunyi dua
 # nada, banner merah, dan judul tab berubah saat ada koin SIAP ENTRY baru.
 # Endpoint: GET /api/scan?symbols=BTCUSDT,ETHUSDT,...&market=spot (maks 30 koin).
+# Tombol "🌐 SEMUA koin": scan seluruh pasangan USDT di Binance (exchangeInfo,
+# stablecoin/fiat dikecualikan) — job di background, progres real-time
+# (GET /api/scan/start?market=… lalu GET /api/scan/status tiap 1,5 dtk),
+# ±99 bar/koin (ringan, aman rate-limit), retry otomatis saat 429.
 # Data: Binance public API gratis; bila live gagal → badge SYNTHETIC (data
 # simulasi berlabel, bukan harga asli — tidak pernah pura-pura live).
 

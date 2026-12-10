@@ -296,30 +296,65 @@ DEFAULT_SYMBOLS = [
 ]
 
 
+def _lean_signal(symbol: str, daily, bars5, source: str) -> dict:
+    now_ms = (int(time.time() * 1000) if source == "live"
+              else bars5[-1]["closeTime"] + 1)
+    with MODEL_LOCK:
+        bias = analyze_daily(daily)
+        if bias is None:
+            return {"symbol": symbol, "side": "NO_DATA", "source": source,
+                    "reasons": [f"riwayat 1D kurang ({len(daily)} candle)"]}
+        sig = sg.compute_signal(bias, bars5, now_ms=now_ms)
+    return {
+        "symbol": symbol, "side": sig.side, "source": source,
+        "p_final": round(sig.p_final, 3), "reasons": sig.reasons,
+        "price": sig.entry_price, "vwap": sig.features.vwap20,
+        "rvol": sig.features.vol_ratio, "skew": sig.features.skew,
+        "mom_pct": round(sig.features.mom * 100, 3),
+        "cancel": sig.cancel_level,
+        "deadline_ms": sig.entry_ms + sg.PULLBACK_MAX_BARS * 300_000,
+        "instab": bias.params.bias_instab,
+    }
+
+
 def _scan_one(symbol: str, market: str, demo: bool) -> dict:
-    """Lean signal per koin (tanpa data candle) — bahan panel scanner."""
+    """Lean signal per koin — watchlist (fetch 1000 bar, dipakai chart juga)."""
     key = f"sc|{symbol}|{market}|{int(demo)}"
 
     def compute() -> dict:
         (daily, bars5), source = _load_overview(symbol, market, demo)
-        now_ms = (int(time.time() * 1000) if source == "live"
-                  else bars5[-1]["closeTime"] + 1)
-        with MODEL_LOCK:
-            bias = analyze_daily(daily)
-            if bias is None:
-                return {"symbol": symbol, "side": "NO_DATA", "source": source,
-                        "reasons": [f"riwayat 1D kurang ({len(daily)} candle)"]}
-            sig = sg.compute_signal(bias, bars5, now_ms=now_ms)
-        return {
-            "symbol": symbol, "side": sig.side, "source": source,
-            "p_final": round(sig.p_final, 3), "reasons": sig.reasons,
-            "price": sig.entry_price, "vwap": sig.features.vwap20,
-            "rvol": sig.features.vol_ratio, "skew": sig.features.skew,
-            "mom_pct": round(sig.features.mom * 100, 3),
-            "cancel": sig.cancel_level,
-            "deadline_ms": sig.entry_ms + sg.PULLBACK_MAX_BARS * 300_000,
-            "instab": bias.params.bias_instab,
-        }
+        return _lean_signal(symbol, daily, bars5, source)
+
+    return _cached(key, compute)
+
+
+def _fetch_light(symbol: str, interval: str, market: str, limit: int = 99):
+    """Fetch ringan TANPA cache/tulis file — untuk scan seluruh market
+    (99 bar≈ weight 1 vs 1000 bar weight 5; anti 1.000 file cache per scan)."""
+    raw = market_data._fetch_page(symbol, interval, limit=limit,
+                                  market=market, timeout=15)
+    candles = market_data.validate([market_data.parse_kline(r) for r in raw])
+    return market_data.drop_unclosed(candles, interval)
+
+
+def _scan_one_full(symbol: str, market: str, demo: bool) -> dict:
+    """Lean signal ringan: 99+99 bar — cukup buat semua jendela trigger
+    (min 40 bar; RVOL 23, taker 12, vwap/skew 20, sigma 30)."""
+    key = f"scf|{symbol}|{market}|{int(demo)}"
+
+    def compute() -> dict:
+        if demo or _FORCE_DEMO:
+            daily, bars5 = fp5m._synthetic_universe(7)
+            daily, bars5 = daily[-99:], bars5[-99:]
+            source = "synthetic (demo)"
+        else:
+            daily = _fetch_light(symbol, "1d", market)
+            bars5 = _fetch_light(symbol, "5m", market)
+            source = "live"
+            if len(daily) < MIN_CANDLES or len(bars5) < sg.MIN_BARS_5M:
+                raise RuntimeError(
+                    f"data kurang: {len(daily)} candle 1D / {len(bars5)} bar 5M")
+        return _lean_signal(symbol, daily, bars5, source)
 
     return _cached(key, compute)
 
@@ -348,6 +383,104 @@ def build_scan(symbols: list[str], market: str, demo: bool) -> dict:
     ready = sum(1 for r in results if r["side"] in ("LONG", "SHORT"))
     return {"ok": True, "count": len(results), "ready": ready,
             "results": results, "scannedAt": int(time.time() * 1000)}
+
+
+# ---------------------------------------------------------------------------#
+# Scan penuh — SEMUA pasangan USDT, job thread + progres (anti 429)
+# ---------------------------------------------------------------------------#
+
+_SKIP_BASES = {
+    # stablecoin & fiat — nggak masuk akal discan buat strategi ini
+    "USDC", "FDUSD", "TUSD", "DAI", "USDP", "USDD", "USD1", "USDS", "PYUSD",
+    "EUR", "TRY", "BRL", "GBP", "AUD", "ARS", "COP", "MXN", "UAH", "RUB",
+    "NGN", "ZAR", "PLN", "RON", "CZK", "BGN", "IDR", "JPY", "KRW", "CHF",
+    "SEK", "NOK", "DKK", "CAD", "HKD", "SGD", "NZD", "ILS", "PHP", "THB",
+    "MYR", "INR", "VND", "EGP", "KES", "GHS", "MAD", "PKR", "BDT", "LKR",
+}
+
+_SCAN_LOCK = threading.Lock()
+_SCAN_JOB: dict | None = None
+
+
+def _full_symbol_list(market: str) -> list[str]:
+    """Semua simbol TRADING quote-USDT dari exchangeInfo (ikut fallback host)."""
+    errors = []
+    for _name, base in market_data.HOSTS[market]:
+        info_url = base.replace("/klines", "/exchangeInfo")
+        try:
+            info = market_data._get_json(info_url, 20)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc)[:80])
+            continue
+        syms = sorted({
+            s["symbol"] for s in info.get("symbols", [])
+            if s.get("status") == "TRADING"
+            and s.get("quoteAsset") == "USDT"
+            and s.get("baseAsset") not in _SKIP_BASES
+        })
+        if syms:
+            return syms
+    raise RuntimeError("gagal ambil exchangeInfo — " + "; ".join(errors[:2]))
+
+
+def _run_full_job(job: dict) -> None:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def _one(sym: str) -> dict:
+        try:
+            return _scan_one_full(sym, job["market"], job["demo"])
+        except Exception:  # noqa: BLE001 — kemungkinan 429: kasih napas, ulangi
+            time.sleep(1.2)
+            try:
+                return _scan_one_full(sym, job["market"], job["demo"])
+            except Exception as exc:  # noqa: BLE001
+                return {"symbol": sym, "side": "ERROR",
+                        "error": str(exc)[:100], "reasons": [str(exc)[:100]]}
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(_one, s) for s in job["symbols"]]
+            for fut in as_completed(futures):
+                job["results"].append(fut.result())
+    finally:
+        job["running"] = False
+        job["finishedAt"] = int(time.time() * 1000)
+
+
+def _start_full_scan(market: str, demo: bool) -> dict:
+    global _SCAN_JOB
+    with _SCAN_LOCK:
+        if _SCAN_JOB and _SCAN_JOB["running"]:
+            return {"ok": True, "running": True, "resumed": True}
+        try:
+            if demo or _FORCE_DEMO:
+                syms = list(DEFAULT_SYMBOLS)[:20]
+            else:
+                syms = _full_symbol_list(market)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)[:200]}
+        _SCAN_JOB = {"symbols": syms, "market": market, "demo": demo,
+                     "results": [], "running": True,
+                     "startedAt": int(time.time() * 1000)}
+        job = _SCAN_JOB
+    threading.Thread(target=_run_full_job, args=(job,), daemon=True).start()
+    return {"ok": True, "running": True, "total": len(syms)}
+
+
+def _job_snapshot() -> dict:
+    with _SCAN_LOCK:
+        job = _SCAN_JOB
+        if not job:
+            return {"ok": True, "running": False, "done": 0, "total": 0,
+                    "ready": 0, "results": []}
+        results = list(job["results"])
+        return {
+            "ok": True, "running": job["running"], "done": len(results),
+            "total": len(job["symbols"]),
+            "ready": sum(1 for r in results if r["side"] in ("LONG", "SHORT")),
+            "results": results, "startedAt": job["startedAt"],
+            "market": job["market"], "finishedAt": job.get("finishedAt"),
+        }
 
 
 # ---------------------------------------------------------------------------#
@@ -411,6 +544,15 @@ class Handler(BaseHTTPRequestHandler):
                     _q(qs, "demo", 0, int) == 1,
                 ))
                 return
+            if url.path == "/api/scan/start":
+                self._json(_start_full_scan(
+                    _q(qs, "market", "spot", str, choices=["spot", "futures"]),
+                    _q(qs, "demo", 0, int) == 1,
+                ))
+                return
+            if url.path == "/api/scan/status":
+                self._json(_job_snapshot())
+                return
             self._json({"ok": False, "error": "not found"}, 404)
         except Exception as exc:  # noqa: BLE001 — jangan matiin server
             self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
@@ -437,6 +579,17 @@ def main(argv=None) -> int:
         assert sc["ok"] and sc["count"] == 2, sc
         assert all(r["side"] in ("LONG", "SHORT", "FLAT", "NO_DATA", "ERROR")
                    for r in sc["results"]), sc
+        st = _start_full_scan("spot", demo=True)
+        assert st["ok"] and st["total"] == 20, st
+        for _ in range(100):  # tunggu job demo selesai (maks 20 dtk)
+            snap = _job_snapshot()
+            if not snap["running"]:
+                break
+            time.sleep(0.2)
+        snap = _job_snapshot()
+        assert not snap["running"] and snap["done"] == 20, snap
+        assert all(r["side"] in ("LONG", "SHORT", "FLAT", "ERROR", "NO_DATA")
+                   for r in snap["results"]), snap
         print("dashboard selftest OK")
         print(f"  overview: side={ov['signal']['side']} source={ov['source']}")
         print(f"  backtest: {bt['stats'].get('n')} trade, "
