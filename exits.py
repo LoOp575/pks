@@ -3,9 +3,13 @@
 
 Ide user (diskusi): exit berbasis menit = "squeeze" (keluar buta). Yang dipakai:
   ATR14 (5m) = volatilitas terkini — semua level mengikuti ke sana.
-  SL      = entry ∓ 1.5·ATR → invalidasi struktural (squeeze: ATR kecil →
-            SL ketat; ekspansi → longgar — bukan persen tetap, bukan menit)
-  TP      = target terdekat yang NYATA: min/max(entry ± 2·ATR, swing 8 jam)
+  level   = pivot terkonfirmasi (butuh k bar di kanan → no repaint):
+            resistance = pivot-high, support = pivot-low, prominence ≥0.5·ATR
+  SL LONG = support terdekat di BAWAH entry, di pagar ATR: tak lebih jauh
+            dari entry −1.5·ATR (tanpa pivot → ATR penuh)
+  TP LONG = resistance terdekat di ATAS entry, di pagar entry +2·ATR
+            (floor +0.5·ATR; tanpa pivot → fallback swing 8 jam)
+  SHORT   = kebalikan: SL = resistance di atas, TP = support di bawah
   tekanan = 2 close berturut di luar pita VWAP ∓ 0.3·ATR (≥5 menit) atau
             taker-sell ≥55% pada bar terakhir → keluar cepat sebelum SL kena
   pra-dump (LONG) = jejak pasar SEBELUM "kabar" (jujur: API gratis tidak bisa
@@ -32,7 +36,9 @@ TAKER_SELL = 0.55          # taker-sell share minimal → tekanan
 D_TIGHTEN, D_EXIT = 0.6, 0.85
 MOMENTUM_MIN_MS = 20 * 60_000
 MOMENTUM_ATR = 0.5
-SWING_MS = 8 * 3_600_000   # target swing 8 jam
+SWING_MS = 8 * 3_600_000   # swing8h = fallback bila tak ada pivot
+PIVOT_K = 3               # konfirmasi 3 bar (15 mnt) → no repaint
+PIVOT_PROM_ATR = 0.5      # prominence minimum pivot (buang yang receh)
 PRESSURE_HOLD_MS = 300_000  # "2 close" ≈ tahan ≥5 menit di luar pita
 
 
@@ -70,6 +76,32 @@ def swing8h(bars: list[dict]) -> tuple[float, float]:
     k = max(1, int(SWING_MS / _bar_ms(bars)))
     seg = bars[-k:]
     return (min(b["low"] for b in seg), max(b["high"] for b in seg))
+
+
+def pivots(bars: list[dict], k: int = PIVOT_K
+           ) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
+    """Pivot terkonfirmasi tanpa repaint (butuh k bar di kanan).
+
+    Returns (highs, lows): [(idx, price)] — high/low menonjol (prominence
+    ≥ PIVOT_PROM_ATR·ATR) dibanding k bar di kiri & kanan.
+    """
+    n = len(bars)
+    a = atr(bars)
+    if n < 2 * k + 1 or a <= 0:
+        return [], []
+    hs: list[tuple[int, float]] = []
+    ls: list[tuple[int, float]] = []
+    for i in range(k, n - k):
+        win = bars[i - k:i + k + 1]
+        others = win[:k] + win[k + 1:]
+        h, l = bars[i]["high"], bars[i]["low"]
+        if h > max(b["high"] for b in others) and \
+                (h - min(b["low"] for b in win)) >= PIVOT_PROM_ATR * a:
+            hs.append((i, h))
+        if l < min(b["low"] for b in others) and \
+                (max(b["high"] for b in win) - l) >= PIVOT_PROM_ATR * a:
+            ls.append((i, l))
+    return hs, ls
 
 
 def _taker_share(b: dict) -> float | None:
@@ -131,28 +163,40 @@ def pressure(bars: list[dict], side: str = "LONG") -> bool:
 
 
 def plan_long(entry: float, bars: list[dict]) -> dict[str, Any]:
-    """Rencana exit LONG: {tp, sl, atr, guard, dump, pressure}."""
+    """Rencana exit LONG: TP di resistance, SL di support (pivot + pagar ATR)."""
     a = atr(bars)
     if a <= 0 or entry <= 0 or len(bars) < 15:
         return {"tp": None, "sl": None, "atr": 0.0,
                 "guard": "HOLD", "dump": 0.0, "pressure": False}
-    sl = entry - SL_ATR * a
+    hs, ls = pivots(bars)
+    above = sorted(p for _, p in hs if p > entry)              # resistance
+    below = sorted((p for _, p in ls if p < entry), reverse=True)  # support
+    # TP: resistance pivot terdekat di atas (fallback swing 8j), pagar +2·ATR
     _lo, hi = swing8h(bars)
-    tp = max(min(entry + TP_ATR * a, hi), entry + 0.5 * a)  # selalu > entry
+    tp = max(min(entry + TP_ATR * a, above[0] if above else hi),
+             entry + 0.5 * a)                    # selalu > entry
+    # SL: support pivot terdekat di bawah — maksimal sejauh −1.5·ATR
+    sl = max(below[0], entry - SL_ATR * a) if below else entry - SL_ATR * a
     d = dump_score(bars)
     return {"tp": tp, "sl": sl, "atr": a, "guard": guard_action(d),
             "dump": d, "pressure": pressure(bars, "LONG")}
 
 
 def plan_short(entry: float, bars: list[dict]) -> dict[str, Any]:
-    """Rencana exit SHORT: kebalikan LONG (musuh = bounce/squeeze naik)."""
+    """Rencana exit SHORT: SL di resistance, TP di support (kebalikan LONG)."""
     a = atr(bars)
     if a <= 0 or entry <= 0 or len(bars) < 15:
         return {"tp": None, "sl": None, "atr": 0.0,
                 "guard": "HOLD", "dump": 0.0, "pressure": False}
-    sl = entry + SL_ATR * a
+    hs, ls = pivots(bars)
+    above = sorted(p for _, p in hs if p > entry)
+    below = sorted((p for _, p in ls if p < entry), reverse=True)
+    # SL: resistance pivot terdekat di atas — maksimal sejauh +1.5·ATR
+    sl = min(above[0], entry + SL_ATR * a) if above else entry + SL_ATR * a
+    # TP: support pivot terdekat di bawah (fallback swing 8j), pagar −2·ATR
     lo, _hi = swing8h(bars)
-    tp = min(max(entry - TP_ATR * a, lo), entry - 0.5 * a)  # selalu < entry
+    tp = min(max(entry - TP_ATR * a, below[0] if below else lo),
+             entry - 0.5 * a)                    # selalu < entry
     return {"tp": tp, "sl": sl, "atr": a, "guard": "HOLD",
             "dump": dump_score(bars), "pressure": pressure(bars, "SHORT")}
 
@@ -183,6 +227,39 @@ def _flat_bars(n: int, close: float = 100.0) -> list[dict]:
              "takerBuyQuote": 5.0 * close} for i in range(n)]
 
 
+def _structure_bars() -> list[dict]:
+    """96 bar berstruktur (uji pivot): turun ke ~99.5 (support), naik ke
+    ~100.5 (resistance pertama), pullback, rally ke ~101.1 (swing), balik100."""
+    closes = []
+    for i in range(96):
+        if i < 24:
+            c = 100.0 - 0.5 * i / 24            # turun → 99.5
+        elif i < 36:
+            c = 99.5 + 0.01 * (i - 24)          # sideways bawah → 99.62
+        elif i < 56:
+            c = 99.62 + 0.88 * (i - 36) / 20    # rally → 100.5
+        elif i < 64:
+            c = 100.5 - 0.3 * (i - 56) / 8      # pullback → 100.2
+        elif i < 74:
+            c = 100.2 + 0.9 * (i - 64) / 10     # rally → 101.1
+        else:
+            c = 101.1 - 1.1 * (i - 74) / 21     # turun → 100.0
+        closes.append(c)
+    peaks = {56, 74}                             # wick ekstra → pivot ketat
+    bars = []
+    prev = 100.0
+    for i, c in enumerate(closes):
+        o = prev
+        bars.append({"openTime": i * 300_000, "closeTime": i * 300_000 + 299_999,
+                     "open": o,
+                     "high": max(o, c) + 0.3 + (0.06 if i in peaks else (i % 5) * 0.002),
+                     "low": min(o, c) - 0.3 - (0.06 if i == 24 else (i % 4) * 0.002),
+                     "close": c, "volume": 10.0, "quoteVolume": 10.0 * c,
+                     "takerBuyQuote": 5.0 * c})
+        prev = c
+    return bars
+
+
 def selftest() -> None:
     # ATR: TR diketahui → rata-rata jalan
     b3 = [
@@ -207,6 +284,23 @@ def selftest() -> None:
     # plan_short mirror: SL = 101.5, TP = swing99.5
     ps = plan_short(100.0, flat)
     assert abs(ps["sl"] - 101.5) < 1e-9 and abs(ps["tp"] - 99.5) < 1e-9, ps
+
+    # struktur: pivot resistance/support dipakai (bukan cuma ATR/swing)
+    sb = _structure_bars()
+    ph, pl = pivots(sb)
+    assert ph and pl, (ph, pl)
+    a_s = atr(sb)
+    res = min(p for _, p in ph if p > 100.0)    # resistance terdekat
+    sup = max(p for _, p in pl if p < 100.0)    # support terdekat
+    L = plan_long(100.0, sb)
+    S = plan_short(100.0, sb)
+    assert abs(L["tp"] - res) < 1e-9, (L, res)          # TP = resistance
+    assert abs(L["sl"] - sup) < 1e-9, (L, sup)          # SL = support
+    assert L["sl"] > 100.0 - SL_ATR * a_s + 1e-9        # menang dari pagar ATR
+    assert L["tp"] + 1e-9 < min(100.0 + TP_ATR * a_s, swing8h(sb)[1])
+    assert abs(S["sl"] - min(res, 100.0 + SL_ATR * a_s)) < 1e-9, S
+    assert abs(S["tp"] - min(max(100.0 - TP_ATR * a_s, sup),
+                             100.0 - 0.5 * a_s)) < 1e-9, S
 
     # pra-dump: pump ekstrem + climax beli → TIGHTEN lalu EXIT
     hot = []
@@ -252,8 +346,8 @@ def selftest() -> None:
     assert not momentum_dead(0, MOMENTUM_MIN_MS, 0.0, 0.0)
 
     print("exits selftest OK")
-    print(f"  SL=∓{SL_ATR}·ATR · TP=±{TP_ATR}·ATR∧swing8j · tekanan ✓ · "
-          f"pra-dump TIGHTEN/EXIT ✓ · momentum ✓ · LQ auto% ✓")
+    print(f"  SL=struktur(support)∧∓{SL_ATR}·ATR · TP=struktur(resisten)∧±{TP_ATR}·ATR "
+          f"(pivot ✓) · tekanan ✓ · pra-dump ✓ · momentum ✓ · LQ auto% ✓")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -194,7 +194,7 @@
       <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px">
         <input type="checkbox" id="lqAuto" checked> auto 15 mnt</label>
       <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px" title="centang kalau mau lihat juga yang gate tertutup">
-        <input type="checkbox" id="lqAll"> semua</label>
+        <input type="checkbox" id="lqShowAll"> semua</label>
       <span id="lqStatus" style="color:var(--muted);font-size:12px;align-self:flex-end;padding-bottom:9px">— belum dijalankan —</span>
     </div>
     <div class="notes" style="margin-bottom:8px">
@@ -210,17 +210,17 @@
 
   <!-- DEMO DESK -->
   <section class="panel full">
-    <h2>📊 DEMO TRADE — akun kertas $100 (bukan uang asli · bukan eksekusi beneran)</h2>
+    <h2>📊 DEMO TRADE — akun kertas $1.100 (bukan uang asli · bukan eksekusi beneran)</h2>
     <div class="row" style="gap:26px;margin-bottom:10px;flex-wrap:wrap" id="paperAcct">
       <span style="color:var(--muted);font-size:13px">memuat…</span>
     </div>
     <div class="bt-form">
       <label style="font-size:13px;color:var(--muted);align-self:flex-end;padding-bottom:8px">
         <input type="checkbox" id="paperAuto" checked> 🤖 auto-trade (tick tiap 30 dtk)</label>
-      <button id="paperReset">↺ Reset $100</button>
+      <button id="paperReset">↺ Reset $1.100</button>
       <span style="color:var(--muted);font-size:12px;align-self:flex-end;padding-bottom:9px">
-        fp5m: limit di VWAP → TP/SL adaptif (tekanan · momentum) · gt: market SIAP SHORT → TP 1.5% / SL 1.0% · horizon ·
-        fee 0.06% · 25% equity/trade · maks 4 posisi · cooldown 30 mnt</span>
+        fp5m: limit di VWAP → TP/SL struktur pivot (tekanan · momentum) · gt: market SIAP SHORT → TP 1.5% / SL 1.0% · horizon ·
+        fee 0.06% · $10/trade · tanpa batas posisi · cooldown 30 mnt</span>
     </div>
     <h2 style="margin-top:6px">Sedang trade</h2>
     <div style="overflow-x:auto"><table class="scan" id="paperOpen"></table></div>
@@ -615,7 +615,7 @@ function renderScan(j) {
   const list = (j.results || []).slice().sort((a, b) => rank(a) - rank(b)
     || Math.abs((b.p_final ?? 0.5) - 0.5) - Math.abs((a.p_final ?? 0.5) - 0.5));
   const shown = $("scanAll").checked ? list
-    : list.filter(r => r.side === "LONG" || r.side === "SHORT" || r.side === "ERROR");
+    : list.filter(r => r.side === "LONG" || r.side === "SHORT");
   const rows = (shown.length ? shown : [null]).map(r => {
     if (!r) return `<tr><td colspan="8" style="color:var(--muted);text-align:center">tidak ada koin masuk kriteria saat ini</td></tr>`;
     const ready = r.side === "LONG" || r.side === "SHORT";
@@ -714,10 +714,10 @@ function lqRender(j) {
     : r.verdict === "ERROR" ? 3 : r.gate ? 1 : 2;
   const list = (j.results || []).slice().sort((a, b) =>
     rank(a) - rank(b) || (b.ev_pct || 0) - (a.ev_pct || 0));
-  const shown = $("lqAll").checked ? list
-    : list.filter(r => r.gate || r.verdict === "SIAP SHORT" || r.verdict === "ERROR");
+  const shown = $("lqShowAll").checked ? list
+    : list.filter(r => r.verdict === "SIAP SHORT");
   const rows = (shown.length ? shown : [null]).map(r => {
-    if (!r) return `<tr><td colspan="15" style="color:var(--muted);text-align:center">belum ada koin yang lolos gerbang pump</td></tr>`;
+    if (!r) return `<tr><td colspan="15" style="color:var(--muted);text-align:center">belum ada SIAP SHORT — koin flat/gate tertutup disembunyikan (centang "semua")</td></tr>`;
     const siap = r.verdict === "SIAP SHORT";
     const err = r.verdict === "ERROR";
     const cell = v => v != null ? v.toFixed(3) : "—";
@@ -754,7 +754,7 @@ function lqRender(j) {
      <tbody>${rows}</tbody>`;
 }
 
-// ---------- DEMO DESK (kertas $100) ----------
+// ---------- DEMO DESK (kertas $1.100) ----------
 function fmtUSD(x) { return (x >= 0 ? "+$" : "\u2212$") + Math.abs(x).toFixed(2); }
 
 async function loadPaper(action) {
@@ -823,7 +823,7 @@ function renderPaper(j) {
 $("paperAuto").addEventListener("change", e =>
   loadPaper("?action=auto&value=" + (e.target.checked ? 1 : 0)));
 $("paperReset").addEventListener("click", () => {
-  if (confirm("Reset akun demo kembali ke $100?")) loadPaper("?action=reset");
+  if (confirm("Reset akun demo kembali ke $1.100?")) loadPaper("?action=reset");
 });
 setInterval(() => loadPaper(), 30000); // sinkron tiap 30 dtk (sama kayak tick)
 loadPaper();
