@@ -33,6 +33,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 import data as market_data
+import exits
 import fp5m
 import lq_core
 import paper
@@ -310,7 +311,7 @@ def _lean_signal(symbol: str, daily, bars5, source: str) -> dict:
             return {"symbol": symbol, "side": "NO_DATA", "source": source,
                     "reasons": [f"riwayat 1D kurang ({len(daily)} candle)"]}
         sig = sg.compute_signal(bias, bars5, now_ms=now_ms)
-    return {
+    out = {
         "symbol": symbol, "side": sig.side, "source": source,
         "p_final": round(sig.p_final, 3), "reasons": sig.reasons,
         "price": sig.entry_price, "vwap": sig.features.vwap20,
@@ -320,6 +321,18 @@ def _lean_signal(symbol: str, daily, bars5, source: str) -> dict:
         "deadline_ms": sig.entry_ms + sg.PULLBACK_MAX_BARS * 300_000,
         "instab": bias.params.bias_instab,
     }
+    if sig.side in ("LONG", "SHORT"):
+        plan = (exits.plan_long if sig.side == "LONG"
+                else exits.plan_short)(sig.features.vwap20, bars5)
+        out.update({
+            "tp": round(plan["tp"], 6) if plan.get("tp") else None,
+            "sl": round(plan["sl"], 6) if plan.get("sl") else None,
+            "atr": round(plan.get("atr") or 0.0, 6),
+            "guard": plan.get("guard", "HOLD"),
+            "dump": round(plan.get("dump") or 0.0, 3),
+            "pressure": bool(plan.get("pressure")),
+        })
+    return out
 
 
 def _scan_one(symbol: str, market: str, demo: bool) -> dict:
@@ -509,7 +522,13 @@ def _lq_one(symbol: str, params: dict, demo: bool) -> dict:
     key = f"lqraw|{symbol}|{int(force)}"
     raw = _cached(key, (lambda: lq_core.demo_raw(symbol)) if force
                   else (lambda: lq_core.fetch_raw(symbol)))
-    r = lq_core.score(raw, tp_pct=params["tp"], sl_pct=params["sl"],
+    tp = float(params.get("tp") or 0)
+    sl = float(params.get("sl") or 0)
+    if tp < 0.2 or sl < 0.2:          # 0 = auto → ikut ATR (exits.py)
+        a_tp, a_sl = exits.lq_atr_pct(raw.get("bars") or [])
+        tp = tp if tp >= 0.2 else a_tp
+        sl = sl if sl >= 0.2 else a_sl
+    r = lq_core.score(raw, tp_pct=tp, sl_pct=sl,
                       t_hours=params["t"], lam=params["lam"])
     r["source"] = "demo" if force else "live"
     return r
@@ -608,18 +627,22 @@ def _fetch_prices(items: set[tuple[str, str]], demo: bool) -> dict[str, float]:
     if not items:
         return out
     if demo or _FORCE_DEMO:
+        t_min = time.time() / 60.0
         for mkt, sym in items:
             # universe sintetis yang SAMA kayak scan demo; harga = VWAP20 ×
-            # faktor deterministik ±0.8% → sebagian limit kena, sebagian tidak
-            # (pantulan "retest" tetap masuk akal, datar antar tick)
+            # (faktor ±0.03%) × noise quasi-sinus ±0.55% → limit kena saat
+            # "retest", TP/SL/tekanan kejadian natural antar tick
             _d, b = fp5m._synthetic_universe(
                 7, phase0=zlib.crc32(sym.encode()) % 40)
             tp = [(x["high"] + x["low"] + x["close"]) / 3 for x in b[-20:]]
             vv = [x.get("volume", 0.0) for x in b[-20:]]
             den = sum(vv)
             vwap = (sum(t * v for t, v in zip(tp, vv)) / den) if den else b[-1]["close"]
-            factor = 1.0 + ((zlib.crc32(sym.encode() + b"|px") % 1601) - 800) / 100_000.0
-            out[f"{mkt}:{sym}"] = vwap * factor
+            h = zlib.crc32(sym.encode())
+            noise = (0.6 * math.sin(t_min * 0.7 + (h % 628) / 100.0)
+                     + 0.4 * math.sin(t_min * 0.29 + ((h // 628) % 628) / 100.0))
+            factor = 1.0 + ((h % 601) - 300) / 1_000_000.0
+            out[f"{mkt}:{sym}"] = vwap * factor * (1.0 + 0.0055 * noise)
         return out
     by_mkt: dict[str, list[str]] = {}
     for mkt, sym in items:
@@ -758,8 +781,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/lq/start":
                 demo = _q(qs, "demo", 0, int) == 1
                 params = {
-                    "tp": _q(qs, "tp", 1.5, float, lo=0.2, hi=10),
-                    "sl": _q(qs, "sl", 1.0, float, lo=0.2, hi=10),
+                    "tp": _q(qs, "tp", 0.0, float, lo=0.0, hi=10),
+                    "sl": _q(qs, "sl", 0.0, float, lo=0.0, hi=10),
                     "t": _q(qs, "t", 8.0, float, lo=1, hi=24),
                     "lam": _q(qs, "lam", 0.0008, float, lo=0.0, hi=0.01),
                 }
@@ -843,6 +866,7 @@ def main(argv=None) -> int:
         assert lj and len(lj["results"]) == 2, lj
         assert all(r.get("verdict") in ("SIAP SHORT", "—")
                    for r in lj["results"]), lj
+        exits.selftest()
         paper.selftest()
         ps = paper.snapshot(paper.new_state())
         assert ps["equity"] == 100.0 and ps["stats"]["open"] == 0, ps

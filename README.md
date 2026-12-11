@@ -108,9 +108,10 @@ python3 dashboard.py --selftest         # uji payload API
 #           · maks 4 buka · leverage 1x (tanpa likuidasi/funding) ·
 #           fee round-trip 0.06% dipotong saat close · cooldown 30 mnt/koin.
 #   fp5m  : entry LIMIT di VWAP (retest) → hangus (LIMIT-BATAL) bila tak kena
-#           s/d +30 mnt · exit TIME +5 menit (ikut --hold).
-#   gt/LQ : entry MARKET saat verdict SIAP SHORT → TP 1.5% / SL 1.0% /
-#           horizon 8 jam (ikut param job).
+#           s/d +30 mnt · exit ADAPTIF (exits.py): TP/SL ikut ATR + tekanan
+#           + cadangan momentum mati 20 mnt.
+#   gt/LQ : entry MARKET saat verdict SIAP SHORT → TP/SL adaptif ATR
+#           (param 0 = auto · isi angka = override manual) · horizon 8 jam.
 # Engine : tick tiap 30 detik · toggle auto + Reset di panel ·
 #           state di .cache/paper_account.json ·
 #           GET /api/paper | ?action=reset | ?action=auto&value=0|1
@@ -118,6 +119,25 @@ python3 dashboard.py --selftest         # uji payload API
 #           centang checkbox "semua" kalau mau lihat tampilan penuh.
 # Jujur   : ini pengukur AKURASI tool (menang/kalah idealnya sama dengan
 #           eksekusi manual kamu) — bukan jaminan profit.
+
+## Exit adaptif (exits.py) — TP/SL ikut pasar, bukan menit
+
+Exit berbasis menit bikin "squeeze" (keluar buta). Rumusnya (diskusi user):
+
+- **ATR14 (5m)** = volatilitas terkini → semua level ikut ke sana
+- **SL** = `entry ∓ 1.5·ATR` — invalidasi struktural (squeeze → ketat,
+  ekspansi → longgar; bukan persen tetap, bukan menit)
+- **TP** = target terdekat yang nyata: `min/max(entry ± 2·ATR, swing 8 jam)`
+- **tekanan** (keluar cepat sebelum SL): 2 close di luar pita
+  `VWAP ∓ 0.3·ATR` selama ≥5 menit, atau taker-sell ≥55% pada bar terakhir
+- **pra-dump** (LONG): jejak pasar SEBELUM kabar — pump (ret24/ext) +
+  taker-buy climax → D ≥ 0.6 percepat TP · D ≥ 0.85 market exit.
+  (jujur: API gratis tidak bisa baca berita — yang dibaca jejak pra-dump-nya)
+- **cadangan momentum mati**: ≥20 menit belum bergeser ≥0.5·ATR → keluar datar
+- **LQ (bar 1j)**: `TP = 2·ATR/s0` · `SL = 1.5·ATR/s0` — auto bila param = 0
+
+Dipakai di kartu scanner (TP/SL + badge pra-dump/tekanan), kartu LQ, dan
+Demo Desk. Selftest: `python3 exits.py --selftest`
 
 # offline (tanpa internet)
 python3 fp5m.py backtest --synthetic --days 7

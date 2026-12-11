@@ -17,6 +17,7 @@ Self-test: python3 paper.py --selftest
 """
 from __future__ import annotations
 
+import exits
 import json
 import os
 import time
@@ -140,6 +141,7 @@ def open_new(state: dict, *, now_ms: int, prices: dict[str, float],
             "source": "fp5m", "limit": r["vwap"],
             "deadlineMs": deadline, "signalMs": now_ms,
             "holdMinutes": hold_minutes,
+            "tp": r.get("tp"), "sl": r.get("sl"), "atr": r.get("atr") or 0.0,
         })
         _mark(state, key)
         busy.add(sym)
@@ -184,7 +186,7 @@ def open_new(state: dict, *, now_ms: int, prices: dict[str, float],
 def tick(state: dict, *, now_ms: int, prices: dict[str, float],
          fp5m_results: list[dict], lq_results: list[dict], lq_id: Any,
          fp5m_market: str = "futures", hold_minutes: int = 5) -> dict:
-    """Satu siklus: isi limit → tutup posisi (TIME/TP/SL/HORIZON) → buka baru."""
+    """Siklus: isi limit → tutup (TP/SL/tekanan/momentum · LQ: TP/SL/HORIZON) → buka baru."""
     filled = closed = cancelled = opened = 0
 
     # 1) isi / batalkan limit order fp5m
@@ -210,13 +212,16 @@ def tick(state: dict, *, now_ms: int, prices: dict[str, float],
         notional = round(state["equity"] * RISK_FRAC, 2)
         if state["equity"] < MIN_EQUITY or notional < 1:
             continue
+        tp, sl = o.get("tp"), o.get("sl")
         state["positions"].append({
             "symbol": o["symbol"], "side": o["side"], "market": o["market"],
             "source": "fp5m", "notional": notional,
             "entry": o["limit"], "entryMs": now_ms,
-            "exitMs": now_ms + int(o["holdMinutes"] * 60_000),
-            "tp": None, "sl": None, "holdMinutes": o["holdMinutes"],
-            "lastPrice": o["limit"],
+            "exitMs": now_ms + (exits.MOMENTUM_MIN_MS if tp and sl
+                                else int(o["holdMinutes"] * 60_000)),
+            "tp": tp, "sl": sl, "atr": o.get("atr") or 0.0,
+            "holdMinutes": o["holdMinutes"],
+            "lastPrice": o["limit"], "maxMove": 0.0, "pressFrom": 0,
         })
         filled += 1
 
@@ -229,7 +234,29 @@ def tick(state: dict, *, now_ms: int, prices: dict[str, float],
         reason = None
         exit_px = px
         if p["source"] == "fp5m":
-            if now_ms >= p["exitMs"]:
+            tp, sl, a = p.get("tp"), p.get("sl"), p.get("atr") or 0.0
+            if tp and sl:
+                p["maxMove"] = max(p.get("maxMove", 0.0), abs(px - p["entry"]))
+                is_long = p["side"] == "LONG"
+                if (px >= tp) if is_long else (px <= tp):
+                    reason, exit_px = "TP", tp
+                elif (px <= sl) if is_long else (px >= sl):
+                    reason, exit_px = "SL", sl
+                elif a > 0:
+                    band = (p["entry"] - exits.BAND_ATR * a if is_long
+                            else p["entry"] + exits.BAND_ATR * a)
+                    outside = (px < band) if is_long else (px > band)
+                    if outside:
+                        if not p.get("pressFrom"):
+                            p["pressFrom"] = now_ms
+                        elif now_ms - p["pressFrom"] >= exits.PRESSURE_HOLD_MS:
+                            reason, exit_px = "PRESSURE", px
+                    else:
+                        p["pressFrom"] = 0
+                if reason is None and exits.momentum_dead(
+                        p["entryMs"], now_ms, p.get("maxMove", 0.0), a):
+                    reason, exit_px = "MOMENTUM", px
+            elif now_ms >= p["exitMs"]:
                 reason = "TIME"
         else:  # lq: TP / SL / horizon
             if p["side"] == "SHORT":
@@ -319,9 +346,10 @@ def selftest() -> None:
              lq_results=lq, lq_id=111)
     assert r["opened"] == 0 and not st["positions"], r
 
-    # ── 2. fp5m limit → fill → exit TIME ──
+    # ── 2. fp5m: fill → TP adaptif · tekanan · momentum · fallback TIME ──
     st2 = new_state()
     fp = [{"symbol": "BBBUSDT", "side": "LONG", "vwap": 50.0,
+           "tp": 51.0, "sl": 49.0, "atr": 0.5,
            "deadline_ms": now + LIMIT_WINDOW_MS}]
     px2 = {"futures:BBBUSDT": 50.5}
     r = tick(st2, now_ms=now, prices=px2, fp5m_results=fp,
@@ -332,14 +360,66 @@ def selftest() -> None:
              lq_results=[], lq_id=0)
     assert r["filled"] == 1 and len(st2["positions"]) == 1, r
     pos = st2["positions"][0]
-    assert pos["entry"] == 50.0 and pos["exitMs"] == now + 60_000 + 5 * 60_000
-    # TIME exit: harga balik 50.0 → ret 0 → pnl = −fee
-    px2["futures:BBBUSDT"] = 50.0
-    r = tick(st2, now_ms=now + 60_000 + 5 * 60_000 + 1, prices=px2,
-             fp5m_results=fp, lq_results=[], lq_id=0)
+    assert pos["entry"] == 50.0 and pos["tp"] == 51.0 and pos["sl"] == 49.0
+    assert pos["exitMs"] == now + 60_000 + exits.MOMENTUM_MIN_MS
+    # TP: harga 51.5 → close di level TP 51.0 (bukan harga pemicu)
+    px2["futures:BBBUSDT"] = 51.5
+    r = tick(st2, now_ms=now + 120_000, prices=px2, fp5m_results=fp,
+             lq_results=[], lq_id=0)
     assert r["closed"] == 1, r
     h2 = st2["history"][-1]
-    assert h2["reason"] == "TIME" and abs(h2["pnl"] - (-25.0 * FEE_RT)) < 1e-9
+    exp2 = 25.0 * (51.0 / 50.0 - 1.0) - 25.0 * FEE_RT
+    assert h2["reason"] == "TP" and h2["exit"] == 51.0
+    assert abs(h2["pnl"] - exp2) < 1e-9, h2
+    assert abs(st2["equity"] - (100.0 + exp2)) < 1e-9
+
+    # tekanan: di bawah pita VWAP−0.3·ATR selama ≥5 menit → PRESSURE
+    st2p = new_state()
+    fpP = [{"symbol": "TTTUSDT", "side": "LONG", "vwap": 50.0,
+            "tp": 51.0, "sl": 49.0, "atr": 0.5,
+            "deadline_ms": now + LIMIT_WINDOW_MS}]
+    tick(st2p, now_ms=now, prices={"futures:TTTUSDT": 49.8},
+         fp5m_results=fpP, lq_results=[], lq_id=0)
+    r = tick(st2p, now_ms=now + 60_000, prices={"futures:TTTUSDT": 49.8},
+             fp5m_results=fpP, lq_results=[], lq_id=0)
+    assert r["filled"] == 1, r  # fill 49.8; pita = 50−0.15 = 49.85 → tekanan mulai
+    assert st2p["positions"][0]["pressFrom"] == now + 60_000
+    r = tick(st2p, now_ms=now + 60_000 + 300_001,
+             prices={"futures:TTTUSDT": 49.8},
+             fp5m_results=fpP, lq_results=[], lq_id=0)
+    assert r["closed"] == 1, r
+    h2p = st2p["history"][-1]
+    assert h2p["reason"] == "PRESSURE" and h2p["exit"] == 49.8
+
+    # momentum mati: ≥20 menit tanpa geser ≥0.5·ATR → MOMENTUM
+    st2m = new_state()
+    fpM = [{"symbol": "UUUUSDT", "side": "LONG", "vwap": 50.0,
+            "tp": 51.0, "sl": 49.0, "atr": 0.5,
+            "deadline_ms": now + LIMIT_WINDOW_MS}]
+    tick(st2m, now_ms=now, prices={"futures:UUUUSDT": 50.0},
+         fp5m_results=fpM, lq_results=[], lq_id=0)
+    r = tick(st2m, now_ms=now + 60_000, prices={"futures:UUUUSDT": 50.0},
+             fp5m_results=fpM, lq_results=[], lq_id=0)
+    assert r["filled"] == 1, r
+    r = tick(st2m, now_ms=now + 60_000 + exits.MOMENTUM_MIN_MS + 1,
+             prices={"futures:UUUUSDT": 50.0},
+             fp5m_results=fpM, lq_results=[], lq_id=0)
+    assert r["closed"] == 1, r
+    assert st2m["history"][-1]["reason"] == "MOMENTUM"
+
+    # fallback: sinyal TANPA level → TIME lama tetap jalan
+    st2t = new_state()
+    fpT = [{"symbol": "VVVUSDT", "side": "LONG", "vwap": 50.0,
+            "deadline_ms": now + LIMIT_WINDOW_MS}]
+    tick(st2t, now_ms=now, prices={"futures:VVVUSDT": 49.9},
+         fp5m_results=fpT, lq_results=[], lq_id=0)
+    r = tick(st2t, now_ms=now + 60_000, prices={"futures:VVVUSDT": 49.9},
+             fp5m_results=fpT, lq_results=[], lq_id=0)
+    assert r["filled"] == 1, r
+    r = tick(st2t, now_ms=now + 60_000 + 5 * 60_000 + 1,
+             prices={"futures:VVVUSDT": 50.0},
+             fp5m_results=fpT, lq_results=[], lq_id=0)
+    assert r["closed"] == 1 and st2t["history"][-1]["reason"] == "TIME"
 
     # ── 3. limit hangus → LIMIT-BATAL ──
     st3 = new_state()
@@ -372,12 +452,11 @@ def selftest() -> None:
 
     # ── 5. snapshot stats ──
     snap = snapshot(st2)
-    assert snap["stats"]["closed"] == 1 and snap["stats"]["winRate"] == 0.0
-    assert snap["stats"]["returnPct"] < 0  # kena fee, ret 0
+    assert snap["stats"]["closed"] == 1 and snap["stats"]["winRate"] == 1.0
+    assert snap["stats"]["returnPct"] > 0  # TP 51 > fee
     print("paper selftest OK")
-    print(f"  TP hit → equity {st['equity']:.4f} (win) · "
-          f"TIME exit → equity {st2['equity']:.4f} (kena fee) · "
-          f"slot cap {MAX_OPEN} ✓ · cooldown ✓ · batal ✓")
+    print(f"  LQ TP → equity {st['equity']:.4f} · fp5m TP → {st2['equity']:.4f} · "
+          f"tekanan ✓ momentum ✓ TIME-fallback ✓ · slot cap {MAX_OPEN} ✓")
 
 
 def main(argv: list[str] | None = None) -> int:
