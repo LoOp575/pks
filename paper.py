@@ -114,7 +114,7 @@ def _close(state: dict, pos: dict, *, exit_px: float, exit_ms: int,
 
 def open_new(state: dict, *, now_ms: int, prices: dict[str, float],
              fp5m_results: list[dict], lq_results: list[dict],
-             lq_id: Any, fp5m_market: str = "spot",
+             lq_id: Any, fp5m_market: str = "futures",
              hold_minutes: int = 5) -> int:
     """Buka order/posisi dari sinyal terakhir. fp5m → limit pending;
     LQ SIAP SHORT → market. Return jumlah yang dibuka."""
@@ -183,7 +183,7 @@ def open_new(state: dict, *, now_ms: int, prices: dict[str, float],
 
 def tick(state: dict, *, now_ms: int, prices: dict[str, float],
          fp5m_results: list[dict], lq_results: list[dict], lq_id: Any,
-         fp5m_market: str = "spot", hold_minutes: int = 5) -> dict:
+         fp5m_market: str = "futures", hold_minutes: int = 5) -> dict:
     """Satu siklus: isi limit → tutup posisi (TIME/TP/SL/HORIZON) → buka baru."""
     filled = closed = cancelled = opened = 0
 
@@ -323,18 +323,18 @@ def selftest() -> None:
     st2 = new_state()
     fp = [{"symbol": "BBBUSDT", "side": "LONG", "vwap": 50.0,
            "deadline_ms": now + LIMIT_WINDOW_MS}]
-    px2 = {"spot:BBBUSDT": 50.5}
+    px2 = {"futures:BBBUSDT": 50.5}
     r = tick(st2, now_ms=now, prices=px2, fp5m_results=fp,
              lq_results=[], lq_id=0)
     assert r["opened"] == 1 and len(st2["orders"]) == 1, r  # belum kena (50.5>50)
-    px2["spot:BBBUSDT"] = 49.9
+    px2["futures:BBBUSDT"] = 49.9
     r = tick(st2, now_ms=now + 60_000, prices=px2, fp5m_results=fp,
              lq_results=[], lq_id=0)
     assert r["filled"] == 1 and len(st2["positions"]) == 1, r
     pos = st2["positions"][0]
     assert pos["entry"] == 50.0 and pos["exitMs"] == now + 60_000 + 5 * 60_000
     # TIME exit: harga balik 50.0 → ret 0 → pnl = −fee
-    px2["spot:BBBUSDT"] = 50.0
+    px2["futures:BBBUSDT"] = 50.0
     r = tick(st2, now_ms=now + 60_000 + 5 * 60_000 + 1, prices=px2,
              fp5m_results=fp, lq_results=[], lq_id=0)
     assert r["closed"] == 1, r
@@ -345,11 +345,11 @@ def selftest() -> None:
     st3 = new_state()
     fp3 = [{"symbol": "CCCUSDT", "side": "SHORT", "vwap": 10.0,
             "deadline_ms": now + 1000}]
-    tick(st3, now_ms=now, prices={"spot:CCCUSDT": 9.0}, fp5m_results=fp3,
+    tick(st3, now_ms=now, prices={"futures:CCCUSDT": 9.0}, fp5m_results=fp3,
          lq_results=[], lq_id=0)
     assert len(st3["orders"]) == 1
     r = tick(st3, now_ms=now + LIMIT_WINDOW_MS + 1000,
-             prices={"spot:CCCUSDT": 9.0},
+             prices={"futures:CCCUSDT": 9.0},
              fp5m_results=fp3, lq_results=[], lq_id=0)
     assert r["cancelled"] == 1 and not st3["orders"]
     assert st3["history"][-1]["reason"] == "LIMIT-BATAL"

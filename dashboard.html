@@ -113,7 +113,6 @@
     <span class="chip">SOLUSDT</span><span class="chip">BNBUSDT</span>
     <span class="chip">XRPUSDT</span>
   </div>
-  <select id="mkt"><option value="spot">spot</option><option value="futures">futures</option></select>
   <span class="badge live" id="src">…</span>
   <span class="grow"></span>
   <label style="font-size:12px;color:var(--muted)"><input type="checkbox" id="auto" checked> auto 60s</label>
@@ -253,7 +252,7 @@
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const state = { symbol: "BTCUSDT", market: "spot", ov: null, timer: null };
+const state = { symbol: "BTCUSDT", market: "futures", ov: null, timer: null };
 
 // ---------- util ----------
 const fmtP = p => p >= 1000 ? p.toFixed(2) : p >= 1 ? p.toFixed(4) : p.toFixed(6);
@@ -882,7 +881,6 @@ fetch("/api/lq/status").then(r => r.json()).then(j => {
   else if ($("lqAuto").checked) lqStart("all"); // auto: langsung jalan saat buka
 }).catch(() => {});
 $("sym").addEventListener("change", e => setSymbol(e.target.value));
-$("mkt").addEventListener("change", e => { state.market = e.target.value; refresh(); });
 document.querySelectorAll("#chips .chip").forEach(ch =>
   ch.onclick = () => setSymbol(ch.textContent));
 $("auto").addEventListener("change", e => {
