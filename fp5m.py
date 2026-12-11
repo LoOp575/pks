@@ -370,8 +370,11 @@ def format_backtest(r: dict[str, Any], *, market: str) -> str:
     return "\n".join(L)
 
 
-def _synthetic_universe(days: int, seed: int = 7) -> tuple[list[dict], list[dict]]:
-    """Candle 1D + 5M sintetis sejalan (trend naik + burst volume) untuk uji offline."""
+def _synthetic_universe(days: int, seed: int = 7,
+                        phase0: int = 0) -> tuple[list[dict], list[dict]]:
+    """Candle 1D + 5M sintetis sejalan (trend naik + burst volume) untuk uji offline.
+    phase0 = geser fase burst per simbol (demo dashboard biar ada koin yang
+    RVOL-nya spike di ujung data — default 0 = perilaku lama, selftest aman)."""
     import random
 
     from fp_core import _synthetic_daily
@@ -387,7 +390,7 @@ def _synthetic_universe(days: int, seed: int = 7) -> tuple[list[dict], list[dict
     k = 0
     while t < end_ms:
         z = rng.gauss(0.0, 1.0)
-        phase = k % 40
+        phase = (k + phase0) % 40
         if phase == 0:
             r = 0.0003 + 0.0006 * z + 0.0018   # spike searah → RVOL + skew positif
         elif phase in (3, 4, 5):

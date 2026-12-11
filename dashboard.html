@@ -173,6 +173,8 @@
         title="scan SEMUA pasangan USDT di Binance (±3–5 menit, ada progres)">🌐 SEMUA koin</button>
       <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px">
         <input type="checkbox" id="autoScan" checked> auto tiap 10 mnt 🔔</label>
+      <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px" title="centang kalau mau lihat juga yang FLAT/gate tertutup">
+        <input type="checkbox" id="scanAll"> semua</label>
       <span id="autoScanInfo" style="color:var(--muted);font-size:11px;align-self:flex-end;padding-bottom:9px"></span>
       <span id="scanStatus" style="color:var(--muted);font-size:12px">— belum discan —</span>
     </div>
@@ -192,6 +194,8 @@
         title="scan seluruh pair futures USDT (±5–8 menit)">🌐 SEMUA futures</button>
       <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px">
         <input type="checkbox" id="lqAuto" checked> auto 15 mnt</label>
+      <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px" title="centang kalau mau lihat juga yang gate tertutup">
+        <input type="checkbox" id="lqAll"> semua</label>
       <span id="lqStatus" style="color:var(--muted);font-size:12px;align-self:flex-end;padding-bottom:9px">— belum dijalankan —</span>
     </div>
     <div class="notes" style="margin-bottom:8px">
@@ -203,6 +207,26 @@
       auto jalan tiap 15 mnt · log → <code>.cache/lq_signals.jsonl</code>
     </div>
     <div style="overflow-x:auto"><table class="scan" id="lqTable"></table></div>
+  </section>
+
+  <!-- DEMO DESK -->
+  <section class="panel full">
+    <h2>📊 DEMO TRADE — akun kertas $100 (bukan uang asli · bukan eksekusi beneran)</h2>
+    <div class="row" style="gap:26px;margin-bottom:10px;flex-wrap:wrap" id="paperAcct">
+      <span style="color:var(--muted);font-size:13px">memuat…</span>
+    </div>
+    <div class="bt-form">
+      <label style="font-size:13px;color:var(--muted);align-self:flex-end;padding-bottom:8px">
+        <input type="checkbox" id="paperAuto" checked> 🤖 auto-trade (tick tiap 30 dtk)</label>
+      <button id="paperReset">↺ Reset $100</button>
+      <span style="color:var(--muted);font-size:12px;align-self:flex-end;padding-bottom:9px">
+        fp5m: limit di VWAP → exit +5 mnt · gt: market saat SIAP SHORT → TP/SL/horizon ·
+        fee 0.06% · 25% equity/trade · maks 4 posisi · cooldown 30 mnt</span>
+    </div>
+    <h2 style="margin-top:6px">Sedang trade</h2>
+    <div style="overflow-x:auto"><table class="scan" id="paperOpen"></table></div>
+    <h2 style="margin-top:16px">Riwayat — ukuran akurasi tool</h2>
+    <div style="overflow-x:auto"><table class="scan" id="paperHist"></table></div>
   </section>
 
   <!-- BACKTEST -->
@@ -591,7 +615,10 @@ function renderScan(j) {
     : (r.side === "ERROR" || r.side === "NO_DATA") ? 1 : 2;
   const list = (j.results || []).slice().sort((a, b) => rank(a) - rank(b)
     || Math.abs((b.p_final ?? 0.5) - 0.5) - Math.abs((a.p_final ?? 0.5) - 0.5));
-  const rows = list.map(r => {
+  const shown = $("scanAll").checked ? list
+    : list.filter(r => r.side === "LONG" || r.side === "SHORT" || r.side === "ERROR");
+  const rows = (shown.length ? shown : [null]).map(r => {
+    if (!r) return `<tr><td colspan="8" style="color:var(--muted);text-align:center">tidak ada koin masuk kriteria saat ini</td></tr>`;
     const ready = r.side === "LONG" || r.side === "SHORT";
     const cls = ready ? (r.side === "LONG" ? "s-long" : "s-short")
       : (r.side === "ERROR" || r.side === "NO_DATA") ? "s-err" : "";
@@ -682,7 +709,10 @@ function lqRender(j) {
     : r.verdict === "ERROR" ? 3 : r.gate ? 1 : 2;
   const list = (j.results || []).slice().sort((a, b) =>
     rank(a) - rank(b) || (b.ev_pct || 0) - (a.ev_pct || 0));
-  const rows = list.map(r => {
+  const shown = $("lqAll").checked ? list
+    : list.filter(r => r.gate || r.verdict === "SIAP SHORT" || r.verdict === "ERROR");
+  const rows = (shown.length ? shown : [null]).map(r => {
+    if (!r) return `<tr><td colspan="15" style="color:var(--muted);text-align:center">belum ada koin yang lolos gerbang pump</td></tr>`;
     const siap = r.verdict === "SIAP SHORT";
     const err = r.verdict === "ERROR";
     const cell = v => v != null ? v.toFixed(3) : "—";
@@ -718,6 +748,80 @@ function lqRender(j) {
      <th>EV</th><th>Harga</th><th>24j</th><th>Titik entry / catatan</th></tr></thead>
      <tbody>${rows}</tbody>`;
 }
+
+// ---------- DEMO DESK (kertas $100) ----------
+function fmtUSD(x) { return (x >= 0 ? "+$" : "\u2212$") + Math.abs(x).toFixed(2); }
+
+async function loadPaper(action) {
+  try {
+    const j = await fetch("/api/paper" + (action || "")).then(r => r.json());
+    if (j.ok) renderPaper(j);
+  } catch (e) { /* diamkan — tick berikutnya coba lagi */ }
+}
+
+function renderPaper(j) {
+  const s = j.stats;
+  const retCls = s.returnPct >= 0 ? "var(--green)" : "var(--red)";
+  $("paperAcct").innerHTML = `
+    <div class="kv"><span>Equity</span><b style="font-size:17px">$${j.equity.toFixed(2)}</b></div>
+    <div class="kv"><span>Return</span><b style="color:${retCls}">${s.returnPct >= 0 ? "+" : ""}${s.returnPct.toFixed(2)}%</b></div>
+    <div class="kv"><span>Win rate</span><b>${s.winRate != null ? (s.winRate * 100).toFixed(0) + "%" : "—"}</b>
+      <span style="color:var(--muted)">(${s.wins}W/${s.losses}L)</span></div>
+    <div class="kv"><span>Posisi</span><b>${s.open} buka · ${s.pending} pending · ${s.closed} selesai</b></div>
+    <div class="kv"><span>Fee dibayar</span><b>$${s.feePaid.toFixed(4)}</b></div>
+    <div class="kv"><span>Sumber</span><b>fp5m ${s.bySource.fp5m} · gt ${s.bySource.lq}</b></div>`;
+  $("paperAuto").checked = j.auto;
+
+  const open = (j.positions || [])
+    .concat((j.orders || []).map(o => Object.assign({}, o, { pending: true })));
+  $("paperOpen").innerHTML = open.length ? open.map(p => {
+    const isPend = !!p.pending;
+    const live = isPend ? null : (p.lastPrice || p.entry);
+    const sign = p.side === "LONG" ? 1 : -1;
+    const pctR = isPend ? 0 : sign * (live / p.entry - 1) * 100;
+    const upnl = isPend ? 0 : sign * (live / p.entry - 1) * p.notional;
+    const endAt = p.exitMs || p.deadlineMs || 0;
+    const remain = Math.max(0, endAt - Date.now());
+    const mm = Math.floor(remain / 60000);
+    const ss = String(Math.floor((remain % 60000) / 1000)).padStart(2, "0");
+    return `<tr class="${p.side === "LONG" ? "s-long" : "s-short"}">
+      <td><b>${p.symbol}</b></td>
+      <td>${p.side}</td>
+      <td>${p.source === "lq" ? "gt" : "fp5m"}</td>
+      <td>${isPend ? `limit ${p.side === "LONG" ? "\u2264" : "\u2265"} ${fmtP(p.limit)}` : fmtP(p.entry)}</td>
+      <td>${isPend ? "\u2014" : fmtP(live)}</td>
+      <td>${isPend ? '<span class="tag watch">PENDING</span>'
+           : `<b style="color:${upnl >= 0 ? "var(--green)" : "var(--red)"}">${fmtUSD(upnl)}</b> (${pctR >= 0 ? "+" : ""}${pctR.toFixed(2)}%)`}</td>
+      <td>${isPend ? `hangus s/d ${fmtT(p.deadlineMs)}`
+           : (p.tp ? `TP ${fmtP(p.tp)} \u00b7 SL ${fmtP(p.sl)} \u00b7 ` : "") + `sisa ${mm}:${ss}`}</td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="7" style="color:var(--muted);text-align:center">belum ada posisi \u2014 auto-trade menunggu sinyal</td></tr>`;
+
+  $("paperHist").innerHTML = (j.history || []).length
+    ? j.history.map(h => {
+        const cls = h.reason === "LIMIT-BATAL" ? "" : h.pnl >= 0 ? "s-long" : "s-short";
+        const tag = h.reason === "LIMIT-BATAL" ? "neutral"
+          : (h.reason === "TP" || h.pnl > 0) ? "long" : "short";
+        return `<tr class="${cls}">
+          <td>${fmtT(h.closedAt)}</td>
+          <td><b>${h.symbol}</b></td>
+          <td>${h.side}</td>
+          <td>${h.source === "lq" ? "gt" : "fp5m"}</td>
+          <td><span class="tag ${tag}">${h.reason}</span></td>
+          <td>${h.entry != null ? fmtP(h.entry) + " \u2192 " + fmtP(h.exit) : "\u2014"}</td>
+          <td style="color:${h.pnl >= 0 ? "var(--green)" : "var(--red)"}">${fmtUSD(h.pnl)}</td>
+        </tr>`;
+      }).join("")
+    : `<tr><td colspan="7" style="color:var(--muted);text-align:center">riwayat kosong \u2014 nunggu trade pertama</td></tr>`;
+}
+
+$("paperAuto").addEventListener("change", e =>
+  loadPaper("?action=auto&value=" + (e.target.checked ? 1 : 0)));
+$("paperReset").addEventListener("click", () => {
+  if (confirm("Reset akun demo kembali ke $100?")) loadPaper("?action=reset");
+});
+setInterval(() => loadPaper(), 30000); // sinkron tiap 30 dtk (sama kayak tick)
+loadPaper();
 
 // ---------- backtest ----------
 async function runBacktest() {

@@ -26,15 +26,18 @@ import math
 import re
 import threading
 import time
+import zlib
 from dataclasses import asdict, is_dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import data as market_data
 import fp5m
 import lq_core
+import paper
 import sig5m as sg
+from config import CACHE_DIR
 from fp_core import MIN_CANDLES, analyze_daily
 
 HTML_PATH = Path(__file__).with_name("dashboard.html")
@@ -111,7 +114,8 @@ def _load_overview(symbol: str, market: str, demo: bool,
     """→ ((daily, bars5), source_label). Live dulu; gagal = sintetis berlabel
     (atau raise bila allow_synthetic=False — jalur last-good)."""
     if demo or _FORCE_DEMO:
-        d, b = fp5m._synthetic_universe(7)
+        d, b = fp5m._synthetic_universe(
+            7, phase0=zlib.crc32(symbol.encode()) % 40)
         return (d, b), "synthetic (demo)"
     try:
         daily = market_data.fetch_klines(symbol, "1d", limit=150,
@@ -345,7 +349,8 @@ def _scan_one_full(symbol: str, market: str, demo: bool) -> dict:
 
     def compute() -> dict:
         if demo or _FORCE_DEMO:
-            daily, bars5 = fp5m._synthetic_universe(7)
+            daily, bars5 = fp5m._synthetic_universe(
+                7, phase0=zlib.crc32(symbol.encode()) % 40)
             daily, bars5 = daily[-99:], bars5[-99:]
             source = "synthetic (demo)"
         else:
@@ -382,6 +387,9 @@ def build_scan(symbols: list[str], market: str, demo: bool) -> dict:
 
     results.sort(key=_key)
     ready = sum(1 for r in results if r["side"] in ("LONG", "SHORT"))
+    global LAST_FP5M
+    LAST_FP5M = {"results": list(results), "ts": int(time.time() * 1000),
+                 "market": market}
     return {"ok": True, "count": len(results), "ready": ready,
             "results": results, "scannedAt": int(time.time() * 1000)}
 
@@ -425,6 +433,7 @@ def _full_symbol_list(market: str) -> list[str]:
 
 
 def _run_full_job(job: dict) -> None:
+    global LAST_FP5M
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     def _one(sym: str) -> dict:
@@ -446,6 +455,8 @@ def _run_full_job(job: dict) -> None:
     finally:
         job["running"] = False
         job["finishedAt"] = int(time.time() * 1000)
+        LAST_FP5M = {"results": list(job["results"]),
+                     "ts": job["finishedAt"], "market": job["market"]}
 
 
 def _start_full_scan(market: str, demo: bool) -> dict:
@@ -521,6 +532,7 @@ def _lq_log(result: dict) -> None:
 
 
 def _run_lq_job(job: dict) -> None:
+    global LAST_LQ
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     def _one(sym: str) -> dict:
@@ -544,6 +556,8 @@ def _run_lq_job(job: dict) -> None:
     finally:
         job["running"] = False
         job["finishedAt"] = int(time.time() * 1000)
+        LAST_LQ = {"results": list(job["results"]),
+                   "startedAt": job["startedAt"], "params": job["params"]}
 
 
 def _start_lq(symbols: list[str], params: dict, demo: bool) -> dict:
@@ -573,6 +587,102 @@ def _lq_snapshot() -> dict:
             "results": results, "startedAt": job["startedAt"],
             "params": job["params"],
         }
+
+
+# ---------------------------------------------------------------------------#
+# DEMO DESK — kertas trading otomatis $100 (BUKAN uang asli, bukan eksekusi)
+# ---------------------------------------------------------------------------#
+
+_PAPER_LOCK = threading.Lock()
+_PAPER: dict | None = None
+_PAPER_DEMO = False
+_PAPER_PATH = Path(CACHE_DIR) / "paper_account.json"
+LAST_FP5M: dict = {"results": [], "ts": 0, "market": "spot"}
+LAST_LQ: dict = {"results": [], "startedAt": 0, "params": {}}
+
+
+def _fetch_prices(items: set[tuple[str, str]], demo: bool) -> dict[str, float]:
+    """{(market, symbol)} → {'spot:SYM': harga}. Batch ticker per market;
+    demo → harga datar deterministik per simbol (crc32)."""
+    out: dict[str, float] = {}
+    if not items:
+        return out
+    if demo or _FORCE_DEMO:
+        for mkt, sym in items:
+            # universe sintetis yang SAMA kayak scan demo; harga = VWAP20 ×
+            # faktor deterministik ±0.8% → sebagian limit kena, sebagian tidak
+            # (pantulan "retest" tetap masuk akal, datar antar tick)
+            _d, b = fp5m._synthetic_universe(
+                7, phase0=zlib.crc32(sym.encode()) % 40)
+            tp = [(x["high"] + x["low"] + x["close"]) / 3 for x in b[-20:]]
+            vv = [x.get("volume", 0.0) for x in b[-20:]]
+            den = sum(vv)
+            vwap = (sum(t * v for t, v in zip(tp, vv)) / den) if den else b[-1]["close"]
+            factor = 1.0 + ((zlib.crc32(sym.encode() + b"|px") % 1601) - 800) / 100_000.0
+            out[f"{mkt}:{sym}"] = vwap * factor
+        return out
+    by_mkt: dict[str, list[str]] = {}
+    for mkt, sym in items:
+        by_mkt.setdefault(mkt, []).append(sym)
+    for mkt, syms in by_mkt.items():
+        base = ("https://api.binance.com/api/v3/ticker/price" if mkt == "spot"
+                else "https://fapi.binance.com/fapi/v1/ticker/price")
+        url = base + "?symbols=" + quote(json.dumps(sorted(set(syms))))
+        try:
+            for row in market_data._get_json(url, 10):
+                out[f"{mkt}:{row['symbol']}"] = float(row["price"])
+        except Exception:  # noqa: BLE001 — gagal = tick dilewati, coba lagi nanti
+            continue
+    return out
+
+
+def _paper_tick_locked(now_ms: int) -> dict:
+    items = {(o["market"], o["symbol"])
+             for o in _PAPER["orders"] + _PAPER["positions"]}
+    # kandidat LQ SIAP SHORT butuh harga futures saat open_new (market order)
+    for r in LAST_LQ.get("results", []):
+        if r.get("verdict") == "SIAP SHORT":
+            items.add(("futures", r["symbol"]))
+    prices = _fetch_prices(items, _PAPER_DEMO)
+    return paper.tick(_PAPER, now_ms=now_ms, prices=prices,
+                      fp5m_results=LAST_FP5M.get("results", []),
+                      lq_results=LAST_LQ.get("results", []),
+                      lq_id=LAST_LQ.get("startedAt", 0),
+                      fp5m_market=LAST_FP5M.get("market", "spot"),
+                      hold_minutes=sg.HOLD_MINUTES)
+
+
+def _paper_loop() -> None:
+    import sys
+    while True:
+        time.sleep(30)
+        try:
+            with _PAPER_LOCK:
+                if _PAPER and _PAPER.get("auto"):
+                    _paper_tick_locked(int(time.time() * 1000))
+                    paper.save(_PAPER, _PAPER_PATH)
+        except Exception as exc:  # noqa: BLE001 — engine tak boleh mati
+            print(f"[paper] tick gagal: {exc}", file=sys.stderr, flush=True)
+
+
+def _paper_snapshot() -> dict:
+    with _PAPER_LOCK:
+        if _PAPER is None:
+            return paper.snapshot(paper.new_state())
+        return paper.snapshot(_PAPER)
+
+
+def _paper_action(action: str, value: int) -> dict:
+    global _PAPER
+    with _PAPER_LOCK:
+        if _PAPER is None:
+            _PAPER = paper.new_state()
+        if action == "reset":
+            _PAPER = paper.new_state()
+        elif action == "auto":
+            _PAPER["auto"] = value == 1
+        paper.save(_PAPER, _PAPER_PATH)
+        return paper.snapshot(_PAPER)
 
 
 # ---------------------------------------------------------------------------#
@@ -674,6 +784,13 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/lq/status":
                 self._json(_lq_snapshot())
                 return
+            if url.path == "/api/paper":
+                action = qs.get("action", [""])[0]
+                if action in ("reset", "auto"):
+                    self._json(_paper_action(action, _q(qs, "value", 1, int)))
+                else:
+                    self._json(_paper_snapshot())
+                return
             self._json({"ok": False, "error": "not found"}, 404)
         except Exception as exc:  # noqa: BLE001 — jangan matiin server
             self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
@@ -726,15 +843,22 @@ def main(argv=None) -> int:
         assert lj and len(lj["results"]) == 2, lj
         assert all(r.get("verdict") in ("SIAP SHORT", "—")
                    for r in lj["results"]), lj
+        paper.selftest()
+        ps = paper.snapshot(paper.new_state())
+        assert ps["equity"] == 100.0 and ps["stats"]["open"] == 0, ps
         print("dashboard selftest OK")
         print(f"  overview: side={ov['signal']['side']} source={ov['source']}")
         print(f"  backtest: {bt['stats'].get('n')} trade, "
               f"break-even {bt['economics']['breakEvenP'] * 100:.1f}%")
         return 0
 
+    global _FORCE_DEMO, _PAPER, _PAPER_DEMO
     if args.demo:
-        global _FORCE_DEMO
         _FORCE_DEMO = True
+    _PAPER_DEMO = bool(args.demo)
+    with _PAPER_LOCK:
+        _PAPER = paper.load(_PAPER_PATH)
+    threading.Thread(target=_paper_loop, daemon=True).start()
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"fp5m dashboard → http://{args.host}:{args.port}")
