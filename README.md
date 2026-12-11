@@ -99,6 +99,24 @@ python3 dashboard.py --selftest         # uji payload API
 # Data: Binance public API gratis; bila live gagal → badge SYNTHETIC (data
 # simulasi berlabel, bukan harga asli — tidak pernah pura-pura live).
 
+# ── DEMO DESK — akun kertas $100 (simulasi, BUKAN uang/eksekusi sungguhan) ──
+# Panel "📊 DEMO TRADE": semua sinyal scanner & LQ-Hunter dijalankan otomatis
+# sebagai trading kertas — tanpa order beneran, tanpa koneksi exchange.
+#   AKUN  : modal $100 (Reset kapan aja) · posisi 25% equity (compounding)
+#           · maks 4 buka · leverage 1x (tanpa likuidasi/funding) ·
+#           fee round-trip 0.06% dipotong saat close · cooldown 30 mnt/koin.
+#   fp5m  : entry LIMIT di VWAP (retest) → hangus (LIMIT-BATAL) bila tak kena
+#           s/d +30 mnt · exit TIME +5 menit (ikut --hold).
+#   gt/LQ : entry MARKET saat verdict SIAP SHORT → TP 1.5% / SL 1.0% /
+#           horizon 8 jam (ikut param job).
+# Engine : tick tiap 30 detik · toggle auto + Reset di panel ·
+#           state di .cache/paper_account.json ·
+#           GET /api/paper | ?action=reset | ?action=auto&value=0|1
+# Filter : scanner hanya LONG/SHORT (+ERROR), LQ hanya gate✓/SIAP/ERROR —
+#           centang checkbox "semua" kalau mau lihat tampilan penuh.
+# Jujur   : ini pengukur AKURASI tool (menang/kalah idealnya sama dengan
+#           eksekusi manual kamu) — bukan jaminan profit.
+
 # offline (tanpa internet)
 python3 fp5m.py backtest --synthetic --days 7
 python3 fp5m.py selftest
