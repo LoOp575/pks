@@ -115,10 +115,12 @@ def _close(state: dict, pos: dict, *, exit_px: float, exit_ms: int,
 
 def open_new(state: dict, *, now_ms: int, prices: dict[str, float],
              fp5m_results: list[dict], lq_results: list[dict],
-             lq_id: Any, fp5m_market: str = "futures",
+             lq_id: Any, short_results: list[dict] | None = None,
+             short_id: Any = None, fp5m_market: str = "futures",
              hold_minutes: int = 5) -> int:
     """Buka order/posisi dari sinyal terakhir. fp5m → limit pending;
-    LQ SIAP SHORT → market. Return jumlah yang dibuka."""
+    LQ & Short SIAP SHORT → market (Short: horizon berhari-hari).
+    Return jumlah yang dibuka."""
     if not state.get("auto"):
         return 0
     opened = 0
@@ -176,13 +178,44 @@ def open_new(state: dict, *, now_ms: int, prices: dict[str, float],
         _mark(state, key)
         busy.add(sym)
         opened += 1
+
+    # ── Short LQ: SIAP SHORT → market (swing, horizon berhari-hari) ──
+    for r in (short_results or []):
+        if r.get("verdict") != "SIAP SHORT":
+            continue
+        sym = r["symbol"]
+        key = f"short|{sym}|{short_id}"
+        if (_seen(state, key) or sym in busy
+                or not _cooldown_ok(state, sym, now_ms)):
+            continue
+        px = prices.get(f"futures:{sym}")
+        if px is None or px <= 0:
+            continue  # harga belum tersedia — coba tick berikutnya
+        if state["equity"] < MIN_EQUITY:
+            break
+        days = float(r.get("days", 7.0))
+        state["positions"].append({
+            "symbol": sym, "side": "SHORT", "market": "futures",
+            "source": "short", "notional": TRADE_NOTIONAL,
+            "entry": px, "entryMs": now_ms,
+            "exitMs": now_ms + int(days * 86_400_000),
+            "tp": float(r["tpPrice"]), "sl": float(r["slPrice"]),
+            "tpPct": float(r.get("tpPct") or 0),
+            "slPct": float(r.get("slPct") or 0),
+            "tHours": days * 24.0, "holdMinutes": None, "lastPrice": px,
+        })
+        _mark(state, key)
+        busy.add(sym)
+        opened += 1
     return opened
 
 
 def tick(state: dict, *, now_ms: int, prices: dict[str, float],
          fp5m_results: list[dict], lq_results: list[dict], lq_id: Any,
+         short_results: list[dict] | None = None, short_id: Any = None,
          fp5m_market: str = "futures", hold_minutes: int = 5) -> dict:
-    """Siklus: isi limit → tutup (TP/SL/tekanan/momentum · LQ: TP/SL/HORIZON) → buka baru."""
+    """Siklus: isi limit → tutup (TP/SL/tekanan/momentum · LQ/Short: TP/SL/
+    HORIZON) → buka baru."""
     filled = closed = cancelled = opened = 0
 
     # 1) isi / batalkan limit order fp5m
@@ -275,7 +308,8 @@ def tick(state: dict, *, now_ms: int, prices: dict[str, float],
     # 3) buka dari sinyal baru
     opened = open_new(state, now_ms=now_ms, prices=prices,
                       fp5m_results=fp5m_results, lq_results=lq_results,
-                      lq_id=lq_id, fp5m_market=fp5m_market,
+                      lq_id=lq_id, short_results=short_results,
+                      short_id=short_id, fp5m_market=fp5m_market,
                       hold_minutes=hold_minutes)
     state["updatedAt"] = now_ms
     return {"filled": filled, "closed": closed,
@@ -299,6 +333,7 @@ def snapshot(state: dict) -> dict:
         "bySource": {
             "fp5m": sum(1 for h in trades if h["source"] == "fp5m"),
             "lq": sum(1 for h in trades if h["source"] == "lq"),
+            "short": sum(1 for h in trades if h["source"] == "short"),
         },
     }
     return {
@@ -451,9 +486,36 @@ def selftest() -> None:
     snap = snapshot(st2)
     assert snap["stats"]["closed"] == 1 and snap["stats"]["winRate"] == 1.0
     assert snap["stats"]["returnPct"] > 0  # TP 51 > fee
+
+    # ── 6. Short LQ: SIAP SHORT → posisi swing $10 · TP · horizon ──
+    st6 = new_state()
+    sh = [{"symbol": "SHRTUSDT", "verdict": "SIAP SHORT", "price": 200.0,
+           "tpPrice": 190.0, "slPrice": 206.0, "tpPct": 5.0, "slPct": 3.0,
+           "days": 7.0}]
+    px6 = {"futures:SHRTUSDT": 200.0}
+    r = tick(st6, now_ms=now, prices=px6, fp5m_results=[], lq_results=[],
+             lq_id=0, short_results=sh, short_id=555)
+    assert r["opened"] == 1 and len(st6["positions"]) == 1, r
+    p6 = st6["positions"][0]
+    assert p6["source"] == "short" and p6["notional"] == 10.0
+    assert p6["tp"] == 190.0 and p6["sl"] == 206.0
+    assert p6["exitMs"] == now + 7 * 86_400_000
+    # seen: sinyal sama (short_id sama) tak dibuka dobel
+    r = tick(st6, now_ms=now + 60_000, prices=px6, fp5m_results=[],
+             lq_results=[], lq_id=0, short_results=sh, short_id=555)
+    assert r["opened"] == 0, r
+    # harga turun ke 189 → TP (SHORT: entry > exit)
+    px6["futures:SHRTUSDT"] = 189.0
+    r = tick(st6, now_ms=now + 120_000, prices=px6, fp5m_results=[],
+             lq_results=[], lq_id=0, short_results=sh, short_id=555)
+    assert r["closed"] == 1, r
+    h6 = st6["history"][-1]
+    exp6 = 10.0 * (200.0 - 190.0) / 200.0 - 10.0 * FEE_RT
+    assert h6["reason"] == "TP" and h6["source"] == "short", h6
+    assert abs(h6["pnl"] - exp6) < 1e-9, h6
     print("paper selftest OK")
     print(f"  LQ TP → equity {st['equity']:.4f} · fp5m TP → {st2['equity']:.4f} · "
-          f"tekanan ✓ momentum ✓ TIME-fallback ✓ · $10/trade · tanpa batas ✓")
+          f"tekanan ✓ momentum ✓ TIME-fallback ✓ · $10/trade · tanpa batas · short ✓")
 
 
 def main(argv: list[str] | None = None) -> int:
