@@ -24,9 +24,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-INITIAL = 100.0        # modal demo
-RISK_FRAC = 0.25       # 25% equity per trade
-MAX_OPEN = 4           # maks posisi barengan
+INITIAL = 1100.0       # modal demo ($100 + tambahan $1.000)
+TRADE_NOTIONAL = 10.0  # modal tetap per trade (tanpa batas posisi)
 FEE_RT = 0.0006        # 0.06% round-trip, dipotong saat close
 COOLDOWN_MS = 30 * 60_000
 MIN_EQUITY = 5.0
@@ -62,6 +61,11 @@ def load(path: str | Path) -> dict:
         st.setdefault("cooldowns", {})
         st.setdefault("seen", [])
         st.setdefault("feePaid", 0.0)
+        # migrasi modal: $100 → $1.100 (+$1.000 tambahan user)
+        old = float(st.get("initial", INITIAL))
+        if old != INITIAL:
+            st["equity"] = float(st.get("equity", old)) + (INITIAL - old)
+            st["initial"] = INITIAL
         return st
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         return new_state()
@@ -73,10 +77,6 @@ def _sign(side: str) -> float:
 
 def _cooldown_ok(state: dict, sym: str, now_ms: int) -> bool:
     return now_ms - state["cooldowns"].get(sym, 0) >= COOLDOWN_MS
-
-
-def _slots_free(state: dict) -> bool:
-    return len(state["positions"]) < MAX_OPEN
 
 
 def _busy(state: dict) -> set[str]:
@@ -133,8 +133,6 @@ def open_new(state: dict, *, now_ms: int, prices: dict[str, float],
         if (_seen(state, key) or sym in busy
                 or not _cooldown_ok(state, sym, now_ms)):
             continue
-        if not _slots_free(state) and len(state["orders"]) >= MAX_OPEN:
-            break
         deadline = now_ms + LIMIT_WINDOW_MS  # 30 mnt dari order dibuka
         state["orders"].append({
             "symbol": sym, "side": r["side"], "market": fp5m_market,
@@ -156,14 +154,12 @@ def open_new(state: dict, *, now_ms: int, prices: dict[str, float],
         if (_seen(state, key) or sym in busy
                 or not _cooldown_ok(state, sym, now_ms)):
             continue
-        if not _slots_free(state):
-            break
         px = prices.get(f"futures:{sym}")
         if px is None or px <= 0:
             continue  # harga belum tersedia — coba tick berikutnya
-        notional = round(state["equity"] * RISK_FRAC, 2)
-        if state["equity"] < MIN_EQUITY or notional < 1:
+        if state["equity"] < MIN_EQUITY:
             break
+        notional = TRADE_NOTIONAL
         tp_pct = float(r.get("tp_pct", 1.5))
         sl_pct = float(r.get("sl_pct", 1.0))
         t_h = float(r.get("t_hours", 8.0))
@@ -203,14 +199,14 @@ def tick(state: dict, *, now_ms: int, prices: dict[str, float],
             state["cooldowns"][o["symbol"]] = now_ms
             cancelled += 1
             continue
-        if px is None or not _slots_free(state):
+        if px is None:
             continue
         hit = (px <= o["limit"]) if o["side"] == "LONG" else (px >= o["limit"])
         if not hit:
             continue
         state["orders"].remove(o)
-        notional = round(state["equity"] * RISK_FRAC, 2)
-        if state["equity"] < MIN_EQUITY or notional < 1:
+        notional = TRADE_NOTIONAL
+        if state["equity"] < MIN_EQUITY:
             continue
         tp, sl = o.get("tp"), o.get("sl")
         state["positions"].append({
@@ -320,7 +316,7 @@ def selftest() -> None:
 
     # ── 1. LQ market → TP kena (SHORT: entry 100, TP 98.5, harga 98.4) ──
     st = new_state()
-    assert st["equity"] == 100.0 and st["auto"] is True
+    assert st["equity"] == 1100.0 and st["auto"] is True
     lq = [{"symbol": "AAAUSDT", "verdict": "SIAP SHORT", "price": 100.0,
            "tp_pct": 1.5, "sl_pct": 1.0, "t_hours": 8.0}]
     px = {"futures:AAAUSDT": 100.0}
@@ -328,7 +324,7 @@ def selftest() -> None:
              lq_results=lq, lq_id=111)
     assert r["opened"] == 1 and len(st["positions"]) == 1, r
     p = st["positions"][0]
-    assert p["notional"] == 25.0 and p["entry"] == 100.0
+    assert p["notional"] == 10.0 and p["entry"] == 100.0
     assert abs(p["tp"] - 98.5) < 1e-9 and abs(p["sl"] - 101.0) < 1e-9
     # harga turun ke 98.4 → TP (SHORT: entry/exit−1)
     px["futures:AAAUSDT"] = 98.4
@@ -337,10 +333,10 @@ def selftest() -> None:
     assert r["closed"] == 1 and not st["positions"], r
     h = st["history"][-1]
     # close di level TP 98.5; SHORT ret = (entry−exit)/entry
-    exp = 25.0 * (100.0 - 98.5) / 100.0 - 25.0 * FEE_RT
+    exp = 10.0 * (100.0 - 98.5) / 100.0 - 10.0 * FEE_RT
     assert h["reason"] == "TP" and h["exit"] == 98.5
     assert abs(h["pnl"] - exp) < 1e-9, h
-    assert abs(st["equity"] - (100.0 + exp)) < 1e-9
+    assert abs(st["equity"] - (1100.0 + exp)) < 1e-9
     # cooldown: sinyal sama dalam 30 mnt → tidak dibuka lagi
     r = tick(st, now_ms=now + 120_000, prices=px, fp5m_results=[],
              lq_results=lq, lq_id=111)
@@ -361,6 +357,7 @@ def selftest() -> None:
     assert r["filled"] == 1 and len(st2["positions"]) == 1, r
     pos = st2["positions"][0]
     assert pos["entry"] == 50.0 and pos["tp"] == 51.0 and pos["sl"] == 49.0
+    assert pos["notional"] == 10.0
     assert pos["exitMs"] == now + 60_000 + exits.MOMENTUM_MIN_MS
     # TP: harga 51.5 → close di level TP 51.0 (bukan harga pemicu)
     px2["futures:BBBUSDT"] = 51.5
@@ -368,10 +365,10 @@ def selftest() -> None:
              lq_results=[], lq_id=0)
     assert r["closed"] == 1, r
     h2 = st2["history"][-1]
-    exp2 = 25.0 * (51.0 / 50.0 - 1.0) - 25.0 * FEE_RT
+    exp2 = 10.0 * (51.0 / 50.0 - 1.0) - 10.0 * FEE_RT
     assert h2["reason"] == "TP" and h2["exit"] == 51.0
     assert abs(h2["pnl"] - exp2) < 1e-9, h2
-    assert abs(st2["equity"] - (100.0 + exp2)) < 1e-9
+    assert abs(st2["equity"] - (1100.0 + exp2)) < 1e-9
 
     # tekanan: di bawah pita VWAP−0.3·ATR selama ≥5 menit → PRESSURE
     st2p = new_state()
@@ -435,14 +432,14 @@ def selftest() -> None:
     assert st3["history"][-1]["reason"] == "LIMIT-BATAL"
     assert st3["history"][-1]["pnl"] == 0.0
 
-    # ── 4. batas 4 posisi + auto OFF + reset ──
+    # ── 4. tanpa batas posisi + auto OFF + reset ──
     st4 = new_state()
     many = [{"symbol": f"K{i}USDT", "verdict": "SIAP SHORT", "price": 10.0,
              "tp_pct": 1.5, "sl_pct": 1.0, "t_hours": 8.0} for i in range(6)]
     px4 = {f"futures:K{i}USDT": 10.0 for i in range(6)}
     tick(st4, now_ms=now, prices=px4, fp5m_results=[], lq_results=many,
          lq_id=9)
-    assert len(st4["positions"]) == MAX_OPEN, len(st4["positions"])
+    assert len(st4["positions"]) == len(many), len(st4["positions"])
     st4["auto"] = False
     r = tick(st4, now_ms=now + 1000, prices=px4, fp5m_results=[],
              lq_results=many, lq_id=10)
@@ -456,12 +453,12 @@ def selftest() -> None:
     assert snap["stats"]["returnPct"] > 0  # TP 51 > fee
     print("paper selftest OK")
     print(f"  LQ TP → equity {st['equity']:.4f} · fp5m TP → {st2['equity']:.4f} · "
-          f"tekanan ✓ momentum ✓ TIME-fallback ✓ · slot cap {MAX_OPEN} ✓")
+          f"tekanan ✓ momentum ✓ TIME-fallback ✓ · $10/trade · tanpa batas ✓")
 
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    ap = argparse.ArgumentParser(description="DEMO DESK (kertas, $100)")
+    ap = argparse.ArgumentParser(description="DEMO DESK (kertas, $1.100)")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
     if a.selftest:

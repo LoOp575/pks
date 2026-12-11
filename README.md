@@ -101,14 +101,16 @@ python3 dashboard.py --selftest         # uji payload API
 # Data: Binance public API gratis; bila live gagal → badge SYNTHETIC (data
 # simulasi berlabel, bukan harga asli — tidak pernah pura-pura live).
 
-# ── DEMO DESK — akun kertas $100 (simulasi, BUKAN uang/eksekusi sungguhan) ──
+# ── DEMO DESK — akun kertas $1.100 (simulasi, BUKAN uang/eksekusi sungguhan) ──
 # Panel "📊 DEMO TRADE": semua sinyal scanner & LQ-Hunter dijalankan otomatis
 # sebagai trading kertas — tanpa order beneran, tanpa koneksi exchange.
-#   AKUN  : modal $100 (Reset kapan aja) · posisi 25% equity (compounding)
-#           · maks 4 buka · leverage 1x (tanpa likuidasi/funding) ·
+#   AKUN  : modal $1.100 ($100 + tambahan $1.000) (Reset kapan aja)
+#           · notional tetap $10/trade · TANPA batas posisi
+#           · leverage 1x (tanpa likuidasi/funding) ·
 #           fee round-trip 0.06% dipotong saat close · cooldown 30 mnt/koin.
 #   fp5m  : entry LIMIT di VWAP (retest) → hangus (LIMIT-BATAL) bila tak kena
-#           s/d +30 mnt · exit ADAPTIF (exits.py): TP/SL ikut ATR + tekanan
+#           s/d +30 mnt · exit STRUKTUR (exits.py): TP di resistance / SL di
+#           support (pivot terkonfirmasi + pagar ATR) + tekanan
 #           + cadangan momentum mati 20 mnt.
 #   gt/LQ : entry MARKET saat verdict SIAP SHORT → TP 1.5% / SL 1.0%
 #           (parameter tetap · 0 = auto ATR opsional) · horizon 8 jam.
@@ -120,14 +122,17 @@ python3 dashboard.py --selftest         # uji payload API
 # Jujur   : ini pengukur AKURASI tool (menang/kalah idealnya sama dengan
 #           eksekusi manual kamu) — bukan jaminan profit.
 
-## Exit adaptif (exits.py) — TP/SL ikut pasar, bukan menit
+## Exit struktur (exits.py) — TP di resistance, SL di support
 
 Exit berbasis menit bikin "squeeze" (keluar buta). Rumusnya (diskusi user):
 
 - **ATR14 (5m)** = volatilitas terkini → semua level ikut ke sana
-- **SL** = `entry ∓ 1.5·ATR` — invalidasi struktural (squeeze → ketat,
-  ekspansi → longgar; bukan persen tetap, bukan menit)
-- **TP** = target terdekat yang nyata: `min/max(entry ± 2·ATR, swing 8 jam)`
+- **level** = pivot terkonfirmasi (butuh k bar di kanan → no repaint;
+  prominence ≥0.5·ATR): resistance = pivot-high, support = pivot-low
+- **SL** = support terdekat di bawah (LONG) / resistance di atas (SHORT),
+  di pagar ATR: maksimal `entry ∓ 1.5·ATR` (tanpa pivot → ATR penuh)
+- **TP** = resistance terdekat di atas (LONG) / support di bawah (SHORT),
+  di pagar `entry ± 2·ATR`, floor `± 0.5·ATR`; tanpa pivot → swing 8 jam
 - **tekanan** (keluar cepat sebelum SL): 2 close di luar pita
   `VWAP ∓ 0.3·ATR` selama ≥5 menit, atau taker-sell ≥55% pada bar terakhir
 - **pra-dump** (LONG): jejak pasar SEBELUM kabar — pump (ret24/ext) +

@@ -609,7 +609,7 @@ def _lq_snapshot() -> dict:
 
 
 # ---------------------------------------------------------------------------#
-# DEMO DESK — kertas trading otomatis $100 (BUKAN uang asli, bukan eksekusi)
+# DEMO DESK — kertas trading otomatis $1.100 (BUKAN uang asli, bukan eksekusi)
 # ---------------------------------------------------------------------------#
 
 _PAPER_LOCK = threading.Lock()
@@ -869,7 +869,7 @@ def main(argv=None) -> int:
         exits.selftest()
         paper.selftest()
         ps = paper.snapshot(paper.new_state())
-        assert ps["equity"] == 100.0 and ps["stats"]["open"] == 0, ps
+        assert ps["equity"] == 1100.0 and ps["stats"]["open"] == 0, ps
         print("dashboard selftest OK")
         print(f"  overview: side={ov['signal']['side']} source={ov['source']}")
         print(f"  backtest: {bt['stats'].get('n')} trade, "
