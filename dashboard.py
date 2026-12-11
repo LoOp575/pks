@@ -597,7 +597,7 @@ _PAPER_LOCK = threading.Lock()
 _PAPER: dict | None = None
 _PAPER_DEMO = False
 _PAPER_PATH = Path(CACHE_DIR) / "paper_account.json"
-LAST_FP5M: dict = {"results": [], "ts": 0, "market": "spot"}
+LAST_FP5M: dict = {"results": [], "ts": 0, "market": "futures"}
 LAST_LQ: dict = {"results": [], "startedAt": 0, "params": {}}
 
 
@@ -648,7 +648,7 @@ def _paper_tick_locked(now_ms: int) -> dict:
                       fp5m_results=LAST_FP5M.get("results", []),
                       lq_results=LAST_LQ.get("results", []),
                       lq_id=LAST_LQ.get("startedAt", 0),
-                      fp5m_market=LAST_FP5M.get("market", "spot"),
+                      fp5m_market=LAST_FP5M.get("market", "futures"),
                       hold_minutes=sg.HOLD_MINUTES)
 
 
@@ -718,14 +718,14 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/overview":
                 self._json(build_overview(
                     _symbol(qs),
-                    _q(qs, "market", "spot", str, choices=["spot", "futures"]),
+                    _q(qs, "market", "futures", str, choices=["futures"]),
                     _q(qs, "demo", 0, int) == 1,
                 ))
                 return
             if url.path == "/api/backtest":
                 self._json(build_backtest(
                     _symbol(qs),
-                    _q(qs, "market", "spot", str, choices=["spot", "futures"]),
+                    _q(qs, "market", "futures", str, choices=["futures"]),
                     _q(qs, "days", 30, int, lo=5, hi=90),
                     _q(qs, "hold", 5, int, lo=5, hi=60),  # di-floor ke kelipatan 5 di bawah
                     _q(qs, "side", "both", str, choices=["both", "long", "short"]),
@@ -742,13 +742,13 @@ class Handler(BaseHTTPRequestHandler):
                     syms = list(DEFAULT_SYMBOLS)
                 self._json(build_scan(
                     syms,
-                    _q(qs, "market", "spot", str, choices=["spot", "futures"]),
+                    _q(qs, "market", "futures", str, choices=["futures"]),
                     _q(qs, "demo", 0, int) == 1,
                 ))
                 return
             if url.path == "/api/scan/start":
                 self._json(_start_full_scan(
-                    _q(qs, "market", "spot", str, choices=["spot", "futures"]),
+                    _q(qs, "market", "futures", str, choices=["futures"]),
                     _q(qs, "demo", 0, int) == 1,
                 ))
                 return
@@ -807,17 +807,17 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     if args.selftest:
-        ov = build_overview("BTCUSDT", "spot", demo=True)
+        ov = build_overview("BTCUSDT", "futures", demo=True)
         assert ov["ok"] and ov["signal"]["side"] in ("LONG", "SHORT", "FLAT"), ov
         assert len(ov["chart"]["m5"]) > 100 and ov["bias"]["params"]["sigma_d"] > 0
-        bt = build_backtest("BTCUSDT", "spot", 7, 5, "both", 0.0002, 0.0001, True)
+        bt = build_backtest("BTCUSDT", "futures", 7, 5, "both", 0.0002, 0.0001, True)
         assert bt["ok"] and "VERDICT" in bt["report"], bt
         assert bt["economics"]["breakEvenP"] > 0.5
-        sc = build_scan(["BTCUSDT", "ETHUSDT"], "spot", demo=True)
+        sc = build_scan(["BTCUSDT", "ETHUSDT"], "futures", demo=True)
         assert sc["ok"] and sc["count"] == 2, sc
         assert all(r["side"] in ("LONG", "SHORT", "FLAT", "NO_DATA", "ERROR")
                    for r in sc["results"]), sc
-        st = _start_full_scan("spot", demo=True)
+        st = _start_full_scan("futures", demo=True)
         assert st["ok"] and st["total"] == 20, st
         for _ in range(100):  # tunggu job demo selesai (maks 20 dtk)
             snap = _job_snapshot()

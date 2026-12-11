@@ -76,10 +76,12 @@ python3 dashboard.py --selftest         # uji payload API
 # yang LONG/SHORT diurutkan terkuat di atas lengkap dengan titik entrynya).
 # Auto-scan tiap 10 menit (checkbox 🔔): scan berkala otomatis + bunyi dua
 # nada, banner merah, dan judul tab berubah saat ada koin SIAP ENTRY baru.
-# Endpoint: GET /api/scan?symbols=BTCUSDT,ETHUSDT,...&market=spot (maks 30 koin).
+# Endpoint: GET /api/scan?symbols=BTCUSDT,ETHUSDT,... (maks 30 koin).
+# Dashboard = market FUTURES semua (spot dihapus dari API/UI); spot tetap
+# ada di CLI analisis lewat --market spot.
 # Tombol "🌐 SEMUA koin": scan seluruh pasangan USDT di Binance (exchangeInfo,
 # stablecoin/fiat dikecualikan) — job di background, progres real-time
-# (GET /api/scan/start?market=… lalu GET /api/scan/status tiap 1,5 dtk),
+# (GET /api/scan/start lalu GET /api/scan/status tiap 1,5 dtk),
 # ±99 bar/koin (ringan, aman rate-limit), retry otomatis saat 429.
 
 # ── LQ-SHORT HUNTER "Pump-Fade" (rumus gt + racikan) — koin pump → short ──
