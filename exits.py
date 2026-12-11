@@ -12,10 +12,11 @@ Ide user (diskusi): exit berbasis menit = "squeeze" (keluar buta). Yang dipakai:
             baca berita — yang dibaca jejak pra-dump-nya): pump (ret24/ext)
             + taker-buy climax → D ≥ 0.6 percepat TP · D ≥ 0.85 market exit
   momentum mati (cadangan) = ≥20 menit belum bergeser ≥0.5·ATR → keluar datar
-  LQ (bar 1j) = TP 2·ATR/s0 · SL 1.5·ATR/s0 (persen; param 0 = auto)
+  LQ (opsional) = TP 2·ATR/s0 · SL 1.5·ATR/s0 bila param diisi 0
+            (default gt tetap TP 1.5% / SL 1.0% — keputusan user)
 
 Murni perhitungan di atas bar — tanpa jaringan. Dipakai: _lean_signal (kartu
-scanner), _lq_one (TP/SL LQ), paper.py (Demo Desk).
+scanner) & paper.py (Demo Desk); LQ opsional lewat exits.lq_atr_pct (param 0).
 Selftest: python3 exits.py --selftest
 """
 from __future__ import annotations

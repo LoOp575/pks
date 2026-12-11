@@ -110,8 +110,8 @@ python3 dashboard.py --selftest         # uji payload API
 #   fp5m  : entry LIMIT di VWAP (retest) → hangus (LIMIT-BATAL) bila tak kena
 #           s/d +30 mnt · exit ADAPTIF (exits.py): TP/SL ikut ATR + tekanan
 #           + cadangan momentum mati 20 mnt.
-#   gt/LQ : entry MARKET saat verdict SIAP SHORT → TP/SL adaptif ATR
-#           (param 0 = auto · isi angka = override manual) · horizon 8 jam.
+#   gt/LQ : entry MARKET saat verdict SIAP SHORT → TP 1.5% / SL 1.0%
+#           (parameter tetap · 0 = auto ATR opsional) · horizon 8 jam.
 # Engine : tick tiap 30 detik · toggle auto + Reset di panel ·
 #           state di .cache/paper_account.json ·
 #           GET /api/paper | ?action=reset | ?action=auto&value=0|1
@@ -134,10 +134,12 @@ Exit berbasis menit bikin "squeeze" (keluar buta). Rumusnya (diskusi user):
   taker-buy climax → D ≥ 0.6 percepat TP · D ≥ 0.85 market exit.
   (jujur: API gratis tidak bisa baca berita — yang dibaca jejak pra-dump-nya)
 - **cadangan momentum mati**: ≥20 menit belum bergeser ≥0.5·ATR → keluar datar
-- **LQ (bar 1j)**: `TP = 2·ATR/s0` · `SL = 1.5·ATR/s0` — auto bila param = 0
+- **LQ (opsional)**: auto `TP = 2·ATR/s0` · `SL = 1.5·ATR/s0` bila param
+  diisi 0 — **default gt tetap TP 1.5% / SL 1.0%** (keputusan user)
 
-Dipakai di kartu scanner (TP/SL + badge pra-dump/tekanan), kartu LQ, dan
-Demo Desk. Selftest: `python3 exits.py --selftest`
+Dipakai di kartu scanner (TP/SL + badge pra-dump/tekanan) dan Demo Desk;
+LQ memakai parameter tetap (auto = opsional lewat param 0).
+Selftest: `python3 exits.py --selftest`
 
 # offline (tanpa internet)
 python3 fp5m.py backtest --synthetic --days 7
