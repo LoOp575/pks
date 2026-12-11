@@ -184,8 +184,8 @@
   <section class="panel full">
     <h2>🦅 LQ-SHORT HUNTER — koin lelah / siap short (rumus gt · futures · intraday)</h2>
     <div class="bt-form">
-      <div><label>TP % (0=auto)</label><input id="lqTp" type="number" step="0.1" value="0" style="width:66px" title="0 = otomatis 2×ATR"></div>
-      <div><label>SL % (0=auto)</label><input id="lqSl" type="number" step="0.1" value="0" style="width:66px" title="0 = otomatis 1.5×ATR"></div>
+      <div><label>TP %</label><input id="lqTp" type="number" step="0.1" value="1.5" style="width:66px" title="opsional: 0 = auto ATR"></div>
+      <div><label>SL %</label><input id="lqSl" type="number" step="0.1" value="1.0" style="width:66px" title="opsional: 0 = auto ATR"></div>
       <div><label>horizon jam</label><input id="lqT" type="number" step="1" value="8" style="width:70px"></div>
       <div><label>λ (lambda)</label><input id="lqLam" type="number" step="0.0001" value="0.0008" style="width:92px"></div>
       <button id="lqHunt" class="primary">🦅 Hunt (watchlist)</button>
@@ -219,7 +219,7 @@
         <input type="checkbox" id="paperAuto" checked> 🤖 auto-trade (tick tiap 30 dtk)</label>
       <button id="paperReset">↺ Reset $100</button>
       <span style="color:var(--muted);font-size:12px;align-self:flex-end;padding-bottom:9px">
-        fp5m: limit di VWAP → TP/SL adaptif (tekanan · momentum) · gt: market SIAP SHORT → TP/SL adaptif · horizon ·
+        fp5m: limit di VWAP → TP/SL adaptif (tekanan · momentum) · gt: market SIAP SHORT → TP 1.5% / SL 1.0% · horizon ·
         fee 0.06% · 25% equity/trade · maks 4 posisi · cooldown 30 mnt</span>
     </div>
     <h2 style="margin-top:6px">Sedang trade</h2>

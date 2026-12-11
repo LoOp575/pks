@@ -781,8 +781,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/lq/start":
                 demo = _q(qs, "demo", 0, int) == 1
                 params = {
-                    "tp": _q(qs, "tp", 0.0, float, lo=0.0, hi=10),
-                    "sl": _q(qs, "sl", 0.0, float, lo=0.0, hi=10),
+                    "tp": _q(qs, "tp", 1.5, float, lo=0.0, hi=10),
+                    "sl": _q(qs, "sl", 1.0, float, lo=0.0, hi=10),
                     "t": _q(qs, "t", 8.0, float, lo=1, hi=24),
                     "lam": _q(qs, "lam", 0.0008, float, lo=0.0, hi=0.01),
                 }
