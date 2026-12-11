@@ -37,6 +37,7 @@ import exits
 import fp5m
 import lq_core
 import paper
+import short_lq
 import sig5m as sg
 from config import CACHE_DIR
 from fp_core import MIN_CANDLES, analyze_daily
@@ -609,6 +610,85 @@ def _lq_snapshot() -> dict:
 
 
 # ---------------------------------------------------------------------------#
+# SHORT LQ — Monte Carlo short engine (LoOp575/Short) — job panel
+# ---------------------------------------------------------------------------#
+
+_SHORT_LOCK = threading.Lock()
+_SHORT_JOB: dict | None = None
+
+
+def _short_one(symbol: str, params: dict, demo: bool) -> dict:
+    """1 koin: bahan mentah (cache 60 dtk, sama dengan LQ) → mesin short."""
+    force = demo or _FORCE_DEMO
+    key = f"lqraw|{symbol}|{int(force)}"
+    raw = _cached(key, (lambda: lq_core.demo_raw(symbol)) if force
+                  else (lambda: lq_core.fetch_raw(symbol)))
+    r = short_lq.evaluate(raw, tp_pct=params["tp"], sl_pct=params["sl"],
+                          days=params["days"],
+                          sims=int(params.get("sims") or short_lq.DEF_SIMS))
+    r["source"] = "demo" if force else "live"
+    return r
+
+
+def _run_short_job(job: dict) -> None:
+    global LAST_SHORT
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def _one(sym: str) -> dict:
+        try:
+            return _short_one(sym, job["params"], job["demo"])
+        except Exception:  # noqa: BLE001 — kemungkinan 429: napas lalu ulang
+            time.sleep(1.2)
+            try:
+                return _short_one(sym, job["params"], job["demo"])
+            except Exception as exc:  # noqa: BLE001
+                return {"symbol": sym, "verdict": "ERROR",
+                        "error": str(exc)[:100]}
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(_one, s) for s in job["symbols"]]
+            for fut in as_completed(futures):
+                job["results"].append(fut.result())
+    finally:
+        job["running"] = False
+        job["finishedAt"] = int(time.time() * 1000)
+        LAST_SHORT = {"results": list(job["results"]),
+                      "startedAt": job["startedAt"], "params": job["params"]}
+
+
+def _start_short(symbols: list[str], params: dict, demo: bool) -> dict:
+    global _SHORT_JOB
+    with _SHORT_LOCK:
+        if _SHORT_JOB and _SHORT_JOB["running"]:
+            return {"ok": True, "running": True, "resumed": True}
+        _SHORT_JOB = {"symbols": symbols, "params": params, "demo": demo,
+                      "results": [], "running": True,
+                      "startedAt": int(time.time() * 1000)}
+        job = _SHORT_JOB
+    threading.Thread(target=_run_short_job, args=(job,), daemon=True).start()
+    return {"ok": True, "running": True, "total": len(symbols)}
+
+
+def _short_snapshot() -> dict:
+    with _SHORT_LOCK:
+        job = _SHORT_JOB
+        if not job:
+            return {"ok": True, "running": False, "done": 0, "total": 0,
+                    "siap": 0, "watch": 0, "results": []}
+        results = list(job["results"])
+        return {
+            "ok": True, "running": job["running"], "done": len(results),
+            "total": len(job["symbols"]),
+            "siap": sum(1 for r in results if r.get("verdict") == "SIAP SHORT"),
+            "watch": sum(1 for r in results if r.get("verdict") == "WATCH"),
+            "danger": sum(1 for r in results if r.get("verdict") == "DANGER"),
+            "results": results, "startedAt": job["startedAt"],
+            "params": job["params"],
+        }
+
+
+# ---------------------------------------------------------------------------#
 # DEMO DESK — kertas trading otomatis $1.100 (BUKAN uang asli, bukan eksekusi)
 # ---------------------------------------------------------------------------#
 
@@ -618,6 +698,7 @@ _PAPER_DEMO = False
 _PAPER_PATH = Path(CACHE_DIR) / "paper_account.json"
 LAST_FP5M: dict = {"results": [], "ts": 0, "market": "futures"}
 LAST_LQ: dict = {"results": [], "startedAt": 0, "params": {}}
+LAST_SHORT: dict = {"results": [], "startedAt": 0, "params": {}}
 
 
 def _fetch_prices(items: set[tuple[str, str]], demo: bool) -> dict[str, float]:
@@ -666,11 +747,16 @@ def _paper_tick_locked(now_ms: int) -> dict:
     for r in LAST_LQ.get("results", []):
         if r.get("verdict") == "SIAP SHORT":
             items.add(("futures", r["symbol"]))
+    for r in LAST_SHORT.get("results", []):
+        if r.get("verdict") == "SIAP SHORT":
+            items.add(("futures", r["symbol"]))
     prices = _fetch_prices(items, _PAPER_DEMO)
     return paper.tick(_PAPER, now_ms=now_ms, prices=prices,
                       fp5m_results=LAST_FP5M.get("results", []),
                       lq_results=LAST_LQ.get("results", []),
                       lq_id=LAST_LQ.get("startedAt", 0),
+                      short_results=LAST_SHORT.get("results", []),
+                      short_id=LAST_SHORT.get("startedAt", 0),
                       fp5m_market=LAST_FP5M.get("market", "futures"),
                       hold_minutes=sg.HOLD_MINUTES)
 
@@ -807,6 +893,35 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/lq/status":
                 self._json(_lq_snapshot())
                 return
+            if url.path == "/api/short/start":
+                demo = _q(qs, "demo", 0, int) == 1
+                params = {
+                    "tp": _q(qs, "tp", 5.0, float, lo=0.1, hi=50),
+                    "sl": _q(qs, "sl", 3.0, float, lo=0.1, hi=50),
+                    "days": _q(qs, "days", 7.0, float, lo=1, hi=365),
+                    "sims": _q(qs, "sims", 50000, int, lo=1000, hi=100000),
+                }
+                raw = str(qs.get("symbols", ["watch"])[0])
+                if raw.strip().lower() == "all":
+                    if demo or _FORCE_DEMO:
+                        syms = list(DEFAULT_SYMBOLS)[:20]
+                    else:
+                        try:
+                            syms = _full_symbol_list("futures")
+                        except Exception as exc:  # noqa: BLE001
+                            self._json({"ok": False,
+                                        "error": str(exc)[:200]})
+                            return
+                else:
+                    syms = [s.upper() for s in re.split(r"[,\s]+", raw) if s]
+                    syms = [s for s in syms if SYMBOL_RE.match(s)][:30]
+                    if not syms:
+                        syms = list(DEFAULT_SYMBOLS)[:10]
+                self._json(_start_short(syms, params, demo))
+                return
+            if url.path == "/api/short/status":
+                self._json(_short_snapshot())
+                return
             if url.path == "/api/paper":
                 action = qs.get("action", [""])[0]
                 if action in ("reset", "auto"):
@@ -866,6 +981,22 @@ def main(argv=None) -> int:
         assert lj and len(lj["results"]) == 2, lj
         assert all(r.get("verdict") in ("SIAP SHORT", "—")
                    for r in lj["results"]), lj
+        slq = _start_short(["BTCUSDT", "ETHUSDT"],
+                           {"tp": 5.0, "sl": 3.0, "days": 7.0, "sims": 10000},
+                           demo=True)
+        assert slq["ok"] and slq["total"] == 2, slq
+        for _ in range(100):  # tunggu job Short LQ demo selesai
+            with _SHORT_LOCK:
+                sj = _SHORT_JOB
+            if sj and not sj["running"]:
+                break
+            time.sleep(0.2)
+        with _SHORT_LOCK:
+            sj = _SHORT_JOB
+        assert sj and len(sj["results"]) == 2, sj
+        assert all(r.get("verdict") in ("SIAP SHORT", "WATCH", "DANGER",
+                                        "NO_SHORT", "ERROR")
+                   for r in sj["results"]), sj
         exits.selftest()
         paper.selftest()
         ps = paper.snapshot(paper.new_state())

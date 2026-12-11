@@ -35,6 +35,10 @@
                  padding: 9px 16px; font-size: 13.5px; border-bottom: 1px solid #a33; }
   #readyBanner button { margin-left: 12px; padding: 1px 9px; font-size: 12px;
                         background: transparent; border: 1px solid #ffd7da66; color: #ffd7da; }
+  #shortBanner { display: none; background: #5a2d6e; color: #f3e5ff;
+                 padding: 9px 16px; font-size: 13.5px; border-bottom: 1px solid #9a5cb8; }
+  #shortBanner button { margin-left: 12px; padding: 1px 9px; font-size: 12px;
+                        background: transparent; border: 1px solid #f3e5ff66; color: #f3e5ff; }
   main { display: grid; grid-template-columns: 340px 1fr; gap: 12px; padding: 12px 16px; }
   .panel { background: var(--panel); border: 1px solid var(--border);
            border-radius: 10px; padding: 14px; }
@@ -63,6 +67,7 @@
   .tag.short { background: #7a2430; color: #ffd7da; }
   .tag.neutral { background: #30363d; color: var(--muted); }
   .tag.watch { background: #7a4a12; color: #ffe3b3; }
+  .tag.danger { background: #8a1b2f; color: #ffe0e4; }
   .zones { display: flex; height: 22px; border-radius: 6px; overflow: hidden;
            margin: 8px 0 4px; font-size: 10px; font-weight: 700; }
   .zones div { display: flex; align-items: center; justify-content: center; color: #0d1117; }
@@ -120,6 +125,7 @@
 </header>
 <div id="err"></div>
 <div id="readyBanner"></div>
+<div id="shortBanner"></div>
 
 <main>
   <!-- KARTU SINYAL -->
@@ -206,6 +212,35 @@
       auto jalan tiap 15 mnt · log → <code>.cache/lq_signals.jsonl</code>
     </div>
     <div style="overflow-x:auto"><table class="scan" id="lqTable"></table></div>
+  </section>
+
+  <!-- SHORT LQ -->
+  <section class="panel full">
+    <h2>⚡ SHORT LQ — Monte Carlo short (futures · swing berhari-hari)</h2>
+    <div class="bt-form">
+      <div><label>TP %</label><input id="slqTp" type="number" step="0.1" value="5" style="width:66px"></div>
+      <div><label>SL %</label><input id="slqSl" type="number" step="0.1" value="3" style="width:66px"></div>
+      <div><label>horizon hari</label><input id="slqDays" type="number" step="1" value="7" style="width:78px"></div>
+      <button id="slqHunt" class="primary">⚡ Hunt (watchlist)</button>
+      <button id="slqAllBtn" style="background:#6e40c9;border-color:#8957e5"
+        title="scan seluruh pair futures USDT (±2–5 menit)">🌐 SEMUA futures</button>
+      <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px">
+        <input type="checkbox" id="slqAuto" checked> auto 15 mnt 🔔</label>
+      <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px" title="centang kalau mau lihat juga NO SHORT">
+        <input type="checkbox" id="slqShowAll"> semua</label>
+      <span id="slqStatus" style="color:var(--muted);font-size:12px;align-self:flex-end;padding-bottom:9px">— belum dijalankan —</span>
+    </div>
+    <div class="notes" style="margin-bottom:8px">
+      <b>score = 0.4·P_down + 0.3·P_TP + 0.2·EV − 0.1·P_SL</b> ·
+      <b>SIAP SHORT</b> = score ≥0,70 ∧ EV&gt;0 ·
+      <b>WATCH</b> = score ≥0,55 ATAU koin sedang pump (pantauan) ·
+      <b>DANGER</b> = P_SL &gt;45% (bahaya kena SL) · NO SHORT disembunyikan ·
+      horizon <b>N hari</b> (GBM · mu = return 24 jam annualized) ·
+      magnet likuidasi = <b>PROXY</b> (funding + L/S — data cluster asli berbayar) ·
+      probabilitas, bukan jaminan · eksekusi manual · SIAP SHORT otomatis masuk
+      Demo Desk (sumber "short", $10/trade)
+    </div>
+    <div style="overflow-x:auto"><table class="scan" id="slqTable"></table></div>
   </section>
 
   <!-- DEMO DESK -->
@@ -754,6 +789,103 @@ function lqRender(j) {
      <tbody>${rows}</tbody>`;
 }
 
+// ---------- SHORT LQ (Monte Carlo short engine · LoOp575/Short) ----------
+let slqPoll = null, slqAutoTimer = null, slqLastSiap = new Set();
+const SLQ_AUTO_MS = 900000; // 15 menit
+
+function slqParams() {
+  return { tp: $("slqTp").value, sl: $("slqSl").value, days: $("slqDays").value };
+}
+function slqScheduleAuto() {
+  if (slqAutoTimer) { clearTimeout(slqAutoTimer); slqAutoTimer = null; }
+  if ($("slqAuto").checked) slqAutoTimer = setTimeout(() => slqStart("all"), SLQ_AUTO_MS);
+}
+async function slqStart(kind) {
+  if (slqPoll) return; // sudah jalan
+  slqLastSiap = new Set();
+  const st = $("slqStatus");
+  const q = new URLSearchParams(
+    kind === "all" ? { symbols: "all", ...slqParams() }
+                   : { symbols: $("scanList").value, ...slqParams() });
+  st.innerHTML = `<span class="spin"></span> memulai…`;
+  try {
+    const r = await fetch("/api/short/start?" + q).then(x => x.json());
+    if (!r.ok) { st.textContent = "gagal: " + (r.error || "?"); slqScheduleAuto(); return; }
+    slqPollOn();
+  } catch (e) { st.textContent = "error: " + e.message; slqScheduleAuto(); }
+}
+function slqPollOff() { if (slqPoll) { clearInterval(slqPoll); slqPoll = null; } }
+function slqPollOn() {
+  if (slqPoll) return;
+  slqPoll = setInterval(async () => {
+    try {
+      const j = await fetch("/api/short/status").then(x => x.json());
+      if (!j.ok) throw new Error(j.error || "status gagal");
+      slqRender(j);
+      const siapNow = new Set((j.results || [])
+        .filter(r => r.verdict === "SIAP SHORT").map(r => r.symbol));
+      const fresh = [...siapNow].filter(s => !slqLastSiap.has(s));
+      if (fresh.length) { beep(); slqBanner(fresh); } // SIAP baru → bunyi
+      slqLastSiap = siapNow;
+      const el = Math.floor((Date.now() - (j.startedAt || Date.now())) / 1000);
+      const t = `${Math.floor(el / 60)}:${String(el % 60).padStart(2, "0")}`;
+      $("slqStatus").innerHTML = j.running
+        ? `<span class="spin"></span>⚡ ${j.done}/${j.total} koin · <b style="color:${j.siap ? "var(--red)" : "inherit"}">${j.siap} siap</b> · ${j.watch || 0} watch · ${t}`
+        : (j.siap > 0
+            ? `<b style="color:var(--red)">${j.siap} SIAP SHORT</b> · ${j.watch || 0} WATCH${j.danger ? " · " + j.danger + " DANGER" : ""} · dari ${j.total} koin · ${t}`
+            : `0 siap short · ${j.watch || 0} watch · dari ${j.total} koin · ${t}`);
+      if (!j.running) { slqPollOff(); slqScheduleAuto(); }
+    } catch (e) { slqPollOff(); $("slqStatus").textContent = "error: " + e.message; slqScheduleAuto(); }
+  }, 1500);
+}
+function slqBanner(fresh) {
+  const b = $("shortBanner");
+  b.style.display = "block";
+  b.innerHTML = `⚡ <b>${fresh.length} SIAP SHORT BARU</b> — ${fresh.join(", ")} <button id="slqBX">✕ tutup</button>`;
+  b.querySelector("#slqBX").onclick = () => { b.style.display = "none"; };
+}
+function slqRender(j) {
+  const rank = r => r.verdict === "SIAP SHORT" ? 0
+    : r.verdict === "WATCH" ? 1 : r.verdict === "DANGER" ? 2 : 3;
+  const list = (j.results || []).slice().sort((a, b) =>
+    rank(a) - rank(b) || (b.score || 0) - (a.score || 0));
+  const shown = $("slqShowAll").checked ? list
+    : list.filter(r => r.verdict !== "NO_SHORT");
+  const rows = (shown.length ? shown : [null]).map(r => {
+    if (!r) return `<tr><td colspan="12" style="color:var(--muted);text-align:center">belum ada koin — NO SHORT disembunyikan (centang "semua")</td></tr>`;
+    const v = r.verdict, err = v === "ERROR";
+    const tag = v === "SIAP SHORT" ? '<span class="tag short">SIAP SHORT</span>'
+      : v === "WATCH" ? '<span class="tag watch">WATCH</span>'
+      : v === "DANGER" ? '<span class="tag danger">DANGER</span>'
+      : err ? '<span class="tag neutral">ERROR</span>'
+      : '<span class="tag neutral">NO SHORT</span>';
+    const cell = x => x != null ? (+x).toFixed(3) : "—";
+    let note;
+    if (v === "SIAP SHORT") note = `<b style="color:var(--red)">JUAL pasar ${fmtP(r.price)}</b> · TP ${fmtP(r.tpPrice)} (${r.tpPct}%) · SL ${fmtP(r.slPrice)} (${r.slPct}%) · horizon ${r.days} hari`;
+    else if (v === "WATCH") note = `pantau — score ${r.scorePct}/100${r.gate ? " · pump ✓" : ""} · naik kelas kalau score ≥70 ∧ EV&gt;0`;
+    else if (v === "DANGER") note = `<b style="color:var(--red)">bahaya kena SL — P_SL ${(r.probSL * 100).toFixed(0)}% &gt;45%</b> · jangan short dulu`;
+    else if (err) note = r.error || "—";
+    else note = `score ${r.scorePct}/100 · belum layak short`;
+    return `<tr class="${v === "SIAP SHORT" ? "s-short" : err ? "s-err" : ""}">
+      <td><b>${r.symbol}</b></td>
+      <td>${tag}</td>
+      <td>${r.scorePct != null ? r.scorePct : "—"}</td>
+      <td>${r.probDown != null ? (r.probDown * 100).toFixed(1) + "%" : "—"}</td>
+      <td>${r.probTP != null ? (r.probTP * 100).toFixed(1) + "%" : "—"}</td>
+      <td>${r.probSL != null ? (r.probSL * 100).toFixed(1) + "%" : "—"}</td>
+      <td style="color:${(r.evPct || 0) > 0 ? "var(--green)" : "var(--red)"}">${r.evPct != null ? r.evPct.toFixed(3) + "%" : "—"}</td>
+      <td>${cell(r.rr)}</td>
+      <td>${r.price != null ? fmtP(r.price) : "—"}</td>
+      <td>${r.change24 != null ? sgn(r.change24, 1) : "—"}</td>
+      <td>${r.pump != null ? r.pump.toFixed(2) : "—"}</td>
+      <td class="alasan">${note}</td></tr>`;
+  }).join("");
+  $("slqTable").innerHTML =
+    `<thead><tr><th>Koin</th><th>Status</th><th>Score</th><th>P_down</th>
+     <th>P_TP</th><th>P_SL</th><th>EV</th><th>R:R</th><th>Harga</th><th>24j</th>
+     <th>Pump</th><th>Titik entry / catatan</th></tr></thead><tbody>${rows}</tbody>`;
+}
+
 // ---------- DEMO DESK (kertas $1.100) ----------
 function fmtUSD(x) { return (x >= 0 ? "+$" : "\u2212$") + Math.abs(x).toFixed(2); }
 
@@ -774,7 +906,7 @@ function renderPaper(j) {
       <span style="color:var(--muted)">(${s.wins}W/${s.losses}L)</span></div>
     <div class="kv"><span>Posisi</span><b>${s.open} buka · ${s.pending} pending · ${s.closed} selesai</b></div>
     <div class="kv"><span>Fee dibayar</span><b>$${s.feePaid.toFixed(4)}</b></div>
-    <div class="kv"><span>Sumber</span><b>fp5m ${s.bySource.fp5m} · gt ${s.bySource.lq}</b></div>`;
+    <div class="kv"><span>Sumber</span><b>fp5m ${s.bySource.fp5m} · gt ${s.bySource.lq} · short ${s.bySource.short || 0}</b></div>`;
   $("paperAuto").checked = j.auto;
 
   const open = (j.positions || [])
@@ -792,7 +924,7 @@ function renderPaper(j) {
     return `<tr class="${p.side === "LONG" ? "s-long" : "s-short"}">
       <td><b>${p.symbol}</b></td>
       <td>${p.side}</td>
-      <td>${p.source === "lq" ? "gt" : "fp5m"}</td>
+      <td>${({ lq: "gt", short: "short", fp5m: "fp5m" })[p.source] || p.source}</td>
       <td>${isPend ? `limit ${p.side === "LONG" ? "\u2264" : "\u2265"} ${fmtP(p.limit)}` : fmtP(p.entry)}</td>
       <td>${isPend ? "\u2014" : fmtP(live)}</td>
       <td>${isPend ? '<span class="tag watch">PENDING</span>'
@@ -811,7 +943,7 @@ function renderPaper(j) {
           <td>${fmtT(h.closedAt)}</td>
           <td><b>${h.symbol}</b></td>
           <td>${h.side}</td>
-          <td>${h.source === "lq" ? "gt" : "fp5m"}</td>
+          <td>${({ lq: "gt", short: "short", fp5m: "fp5m" })[h.source] || h.source}</td>
           <td><span class="tag ${tag}">${h.reason}</span></td>
           <td>${h.entry != null ? fmtP(h.entry) + " \u2192 " + fmtP(h.exit) : "\u2014"}</td>
           <td style="color:${h.pnl >= 0 ? "var(--green)" : "var(--red)"}">${fmtUSD(h.pnl)}</td>
@@ -885,6 +1017,17 @@ $("lqAuto").addEventListener("change", () => {
 fetch("/api/lq/status").then(r => r.json()).then(j => {
   if (j.ok && j.running) lqPollOn();      // lanjutkan hunt yang sedang berjalan
   else if ($("lqAuto").checked) lqStart("all"); // auto: langsung jalan saat buka
+}).catch(() => {});
+// SHORT LQ
+$("slqHunt").onclick = () => slqStart("watch");
+$("slqAllBtn").onclick = () => slqStart("all");
+$("slqAuto").addEventListener("change", () => {
+  slqScheduleAuto();
+  if ($("slqAuto").checked) slqStart("all");
+});
+fetch("/api/short/status").then(r => r.json()).then(j => {
+  if (j.ok && j.running) slqPollOn();
+  else if ($("slqAuto").checked) slqStart("all");
 }).catch(() => {});
 $("sym").addEventListener("change", e => setSymbol(e.target.value));
 document.querySelectorAll("#chips .chip").forEach(ch =>

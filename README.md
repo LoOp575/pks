@@ -102,7 +102,7 @@ python3 dashboard.py --selftest         # uji payload API
 # simulasi berlabel, bukan harga asli — tidak pernah pura-pura live).
 
 # ── DEMO DESK — akun kertas $1.100 (simulasi, BUKAN uang/eksekusi sungguhan) ──
-# Panel "📊 DEMO TRADE": semua sinyal scanner & LQ-Hunter dijalankan otomatis
+# Panel "📊 DEMO TRADE": semua sinyal scanner, LQ-Hunter & Short LQ dijalankan
 # sebagai trading kertas — tanpa order beneran, tanpa koneksi exchange.
 #   AKUN  : modal $1.100 ($100 + tambahan $1.000) (Reset kapan aja)
 #           · notional tetap $10/trade · TANPA batas posisi
@@ -114,6 +114,8 @@ python3 dashboard.py --selftest         # uji payload API
 #           + cadangan momentum mati 20 mnt.
 #   gt/LQ : entry MARKET saat verdict SIAP SHORT → TP 1.5% / SL 1.0%
 #           (parameter tetap · 0 = auto ATR opsional) · horizon 8 jam.
+#   short : entry MARKET saat verdict SIAP SHORT (menu Short LQ) →
+#           TP/SL dari form (default 5%/3%) · horizon 7 hari → HORIZON.
 # Engine : tick tiap 30 detik · toggle auto + Reset di panel ·
 #           state di .cache/paper_account.json ·
 #           GET /api/paper | ?action=reset | ?action=auto&value=0|1
@@ -145,6 +147,27 @@ Exit berbasis menit bikin "squeeze" (keluar buta). Rumusnya (diskusi user):
 Dipakai di kartu scanner (TP/SL + badge pra-dump/tekanan) dan Demo Desk;
 LQ memakai parameter tetap (auto = opsional lewat param 0).
 Selftest: `python3 exits.py --selftest`
+
+## Short LQ (short_lq.py) — Monte Carlo short engine (LoOp575/Short)
+
+Port Python stdlib dari `monteCarlo.js` (github.com/LoOp575/Short) → panel
+**Short LQ** di dashboard:
+
+- **Pipeline** (persis source): input → repair level → magnet likuiditas →
+  liquidity pressure `L = 0.4·spot + 0.3·oi + 0.3·magnet` → `mu_adj = mu + λ·L`
+  → MC GBM (50.000 jalur default) → probabilitas → score → status
+- **score** = `0.4·P_down + 0.3·P_TP + 0.2·clamp(EV%) − 0.1·P_SL`
+- **Status** (angka persis source, tidak diubah):
+  `P_SL > 45%` → **DANGER** · `score ≥ 0,70 ∧ EV > 0` → **SIAP SHORT** ·
+  `score ≥ 0,55` → **WATCH** · selain itu **NO SHORT**
+  (WATCH menu juga menangkap koin sedang pump — gerbang gt)
+- **Input**: mu = return 24 jam annualized · sigma = σ jam × √8760 ·
+  TP/SL manual (default **5% / 3%**, range 0,1–50%) · horizon default 7 hari
+- **Data**: bahan mentah `lq_core.fetch_raw` (klines 1h×168, OI, funding,
+  L/S) · magnet likuidasi = **PROXY** (funding + L/S — cluster asli berbayar)
+- **Demo Desk**: SIAP SHORT → posisi kertas `source: "short"` ($10/trade ·
+  TP/SL dari form · tutup HORIZON di horizon hari) · auto scan tiap 15 mnt
+- Selftest: `python3 short_lq.py --selftest` (MC 50k ≈ 23 ms/koin)
 
 # offline (tanpa internet)
 python3 fp5m.py backtest --synthetic --days 7
