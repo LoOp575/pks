@@ -33,6 +33,7 @@ from urllib.parse import parse_qs, urlparse
 
 import data as market_data
 import fp5m
+import lq_core
 import sig5m as sg
 from fp_core import MIN_CANDLES, analyze_daily
 
@@ -484,6 +485,97 @@ def _job_snapshot() -> dict:
 
 
 # ---------------------------------------------------------------------------#
+# LQ-Short Hunter (rumus gt) — job panel: koin lelah / siap short
+# ---------------------------------------------------------------------------#
+
+_LQ_LOCK = threading.Lock()
+_LQ_JOB: dict | None = None
+
+
+def _lq_one(symbol: str, params: dict, demo: bool) -> dict:
+    """1 koin: bahan mentah (cache 60 dtk) → skor L + Monte Carlo gt."""
+    force = demo or _FORCE_DEMO
+    key = f"lqraw|{symbol}|{int(force)}"
+    raw = _cached(key, (lambda: lq_core.demo_raw(symbol)) if force
+                  else (lambda: lq_core.fetch_raw(symbol)))
+    r = lq_core.score(raw, tp_pct=params["tp"], sl_pct=params["sl"],
+                      t_hours=params["t"], lam=params["lam"])
+    r["source"] = "demo" if force else "live"
+    return r
+
+
+def _lq_log(result: dict) -> None:
+    """Catat SIAP SHORT ke .cache/lq_signals.jsonl — bahan riset nanti
+    (user pilih live dulu; log ini bikin evaluasi belakangan mungkin)."""
+    if result.get("verdict") != "SIAP SHORT":
+        return
+    try:
+        from config import CACHE_DIR
+        p = Path(CACHE_DIR)
+        p.mkdir(exist_ok=True)
+        with open(p / "lq_signals.jsonl", "a") as f:
+            f.write(json.dumps({**result, "loggedAt": int(time.time() * 1000)},
+                               ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 — logging nggak boleh mematikan scan
+        pass
+
+
+def _run_lq_job(job: dict) -> None:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def _one(sym: str) -> dict:
+        try:
+            r = _lq_one(sym, job["params"], job["demo"])
+        except Exception:  # noqa: BLE001 — kemungkinan 429: napas lalu ulang
+            time.sleep(1.2)
+            try:
+                r = _lq_one(sym, job["params"], job["demo"])
+            except Exception as exc:  # noqa: BLE001
+                return {"symbol": sym, "verdict": "ERROR",
+                        "error": str(exc)[:100]}
+        _lq_log(r)
+        return r
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(_one, s) for s in job["symbols"]]
+            for fut in as_completed(futures):
+                job["results"].append(fut.result())
+    finally:
+        job["running"] = False
+        job["finishedAt"] = int(time.time() * 1000)
+
+
+def _start_lq(symbols: list[str], params: dict, demo: bool) -> dict:
+    global _LQ_JOB
+    with _LQ_LOCK:
+        if _LQ_JOB and _LQ_JOB["running"]:
+            return {"ok": True, "running": True, "resumed": True}
+        _LQ_JOB = {"symbols": symbols, "params": params, "demo": demo,
+                   "results": [], "running": True,
+                   "startedAt": int(time.time() * 1000)}
+        job = _LQ_JOB
+    threading.Thread(target=_run_lq_job, args=(job,), daemon=True).start()
+    return {"ok": True, "running": True, "total": len(symbols)}
+
+
+def _lq_snapshot() -> dict:
+    with _LQ_LOCK:
+        job = _LQ_JOB
+        if not job:
+            return {"ok": True, "running": False, "done": 0, "total": 0,
+                    "siap": 0, "results": []}
+        results = list(job["results"])
+        return {
+            "ok": True, "running": job["running"], "done": len(results),
+            "total": len(job["symbols"]),
+            "siap": sum(1 for r in results if r.get("verdict") == "SIAP SHORT"),
+            "results": results, "startedAt": job["startedAt"],
+            "params": job["params"],
+        }
+
+
+# ---------------------------------------------------------------------------#
 # HTTP server
 # ---------------------------------------------------------------------------#
 
@@ -553,6 +645,35 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/scan/status":
                 self._json(_job_snapshot())
                 return
+            if url.path == "/api/lq/start":
+                demo = _q(qs, "demo", 0, int) == 1
+                params = {
+                    "tp": _q(qs, "tp", 1.5, float, lo=0.2, hi=10),
+                    "sl": _q(qs, "sl", 1.0, float, lo=0.2, hi=10),
+                    "t": _q(qs, "t", 8.0, float, lo=1, hi=24),
+                    "lam": _q(qs, "lam", 0.0008, float, lo=0.0, hi=0.01),
+                }
+                raw = str(qs.get("symbols", ["watch"])[0])
+                if raw.strip().lower() == "all":
+                    if demo or _FORCE_DEMO:
+                        syms = list(DEFAULT_SYMBOLS)[:20]
+                    else:
+                        try:
+                            syms = _full_symbol_list("futures")
+                        except Exception as exc:  # noqa: BLE001
+                            self._json({"ok": False,
+                                        "error": str(exc)[:200]})
+                            return
+                else:
+                    syms = [s.upper() for s in re.split(r"[,\s]+", raw) if s]
+                    syms = [s for s in syms if SYMBOL_RE.match(s)][:30]
+                    if not syms:
+                        syms = list(DEFAULT_SYMBOLS)[:10]
+                self._json(_start_lq(syms, params, demo))
+                return
+            if url.path == "/api/lq/status":
+                self._json(_lq_snapshot())
+                return
             self._json({"ok": False, "error": "not found"}, 404)
         except Exception as exc:  # noqa: BLE001 — jangan matiin server
             self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
@@ -590,6 +711,21 @@ def main(argv=None) -> int:
         assert not snap["running"] and snap["done"] == 20, snap
         assert all(r["side"] in ("LONG", "SHORT", "FLAT", "ERROR", "NO_DATA")
                    for r in snap["results"]), snap
+        lst = _start_lq(["BTCUSDT", "ETHUSDT"],
+                        {"tp": 1.5, "sl": 1.0, "t": 8.0, "lam": 0.0008},
+                        demo=True)
+        assert lst["ok"] and lst["total"] == 2, lst
+        for _ in range(100):  # tunggu job LQ demo selesai
+            with _LQ_LOCK:
+                lj = _LQ_JOB
+            if lj and not lj["running"]:
+                break
+            time.sleep(0.2)
+        with _LQ_LOCK:
+            lj = _LQ_JOB
+        assert lj and len(lj["results"]) == 2, lj
+        assert all(r.get("verdict") in ("SIAP SHORT", "—")
+                   for r in lj["results"]), lj
         print("dashboard selftest OK")
         print(f"  overview: side={ov['signal']['side']} source={ov['source']}")
         print(f"  backtest: {bt['stats'].get('n')} trade, "

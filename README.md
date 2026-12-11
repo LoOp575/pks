@@ -81,6 +81,15 @@ python3 dashboard.py --selftest         # uji payload API
 # stablecoin/fiat dikecualikan) — job di background, progres real-time
 # (GET /api/scan/start?market=… lalu GET /api/scan/status tiap 1,5 dtk),
 # ±99 bar/koin (ringan, aman rate-limit), retry otomatis saat 429.
+
+# ── LQ-SHORT HUNTER (rumus repo LoOp575/gt) — koin lelah / siap short ──────
+# Panel "🦅 LQ-SHORT HUNTER" di dashboard: L = 0.4·SpotFlow + 0.3·OIFlow +
+# 0.3·Magnet(proxy: funding + long/short ratio — likuiditas asli berbayar),
+# muAdjusted = mu + λ·L, Monte Carlo GBM 1500 jalur, EV = P_TP·Gain − P_SL·Loss.
+# Verdict: SIAP SHORT = EV>0 ∧ P_turun≥55% ∧ L<0. Market FUTURES (data OI/
+# funding/LS-ratio hanya di sana). Endpoint: GET /api/lq/start?symbols=…|all
+# &tp&sl&t&lam lalu GET /api/lq/status. Log SIAP SHORT → .cache/lq_signals.jsonl.
+# CLI: python3 lq_core.py BTCUSDT --tp 1.5 --sl 1.0 -t 8   (|--selftest|--demo)
 # Data: Binance public API gratis; bila live gagal → badge SYNTHETIC (data
 # simulasi berlabel, bukan harga asli — tidak pernah pura-pura live).
 
