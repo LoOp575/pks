@@ -82,13 +82,19 @@ python3 dashboard.py --selftest         # uji payload API
 # (GET /api/scan/start?market=… lalu GET /api/scan/status tiap 1,5 dtk),
 # ±99 bar/koin (ringan, aman rate-limit), retry otomatis saat 429.
 
-# ── LQ-SHORT HUNTER (rumus repo LoOp575/gt) — koin lelah / siap short ──────
-# Panel "🦅 LQ-SHORT HUNTER" di dashboard: L = 0.4·SpotFlow + 0.3·OIFlow +
-# 0.3·Magnet(proxy: funding + long/short ratio — likuiditas asli berbayar),
-# muAdjusted = mu + λ·L, Monte Carlo GBM 1500 jalur, EV = P_TP·Gain − P_SL·Loss.
-# Verdict: SIAP SHORT = EV>0 ∧ P_turun≥55% ∧ L<0. Market FUTURES (data OI/
-# funding/LS-ratio hanya di sana). Endpoint: GET /api/lq/start?symbols=…|all
-# &tp&sl&t&lam lalu GET /api/lq/status. Log SIAP SHORT → .cache/lq_signals.jsonl.
+# ── LQ-SHORT HUNTER "Pump-Fade" (rumus gt + racikan) — koin pump → short ──
+# Panel "🦅 LQ-SHORT HUNTER" di dashboard, JALAN OTOMATIS (auto 15 mnt SEMUA
+# futures, langsung saat halaman dibuka). Racikan:
+#   GERBANG : Pump = 0.6·tanh(ret24/5%)⁺ + 0.4·tanh(ext-VWAP20j/4%)⁺ ≥ 0.55
+#             ATAU funding ≥0.03%/interval ∧ Pump ≥0.35 (koin nggak pump = nggak dihitung)
+#   L       = 0.40·SpotFlow + 0.25·OIFlow + 0.35·Magnet(proxy: funding + LS-ratio)
+#   muAdj   = mu_6j + λ·L − κ·Pump (κ=0.0015; mu 6j biar nggak kebawa euforia pump)
+#   MC GBM 1500 jalur → P_turun/P_TP/P_SL, EV = P_TP·Gain − P_SL·Loss
+#   SIAP SHORT = Gerbang ∧ L<0 ∧ P_turun≥55% ∧ EV>0
+#   KARTU TITIK SHORT: JUAL pasar/limit ≥ VWAP20 · batal close > high24 · acuan +horizon
+# Market FUTURES (data OI/funding/LS-ratio hanya di sana). Endpoint:
+# GET /api/lq/start?symbols=…|all&tp&sl&t&lam lalu GET /api/lq/status.
+# Log SIAP SHORT → .cache/lq_signals.jsonl.
 # CLI: python3 lq_core.py BTCUSDT --tp 1.5 --sl 1.0 -t 8   (|--selftest|--demo)
 # Data: Binance public API gratis; bila live gagal → badge SYNTHETIC (data
 # simulasi berlabel, bukan harga asli — tidak pernah pura-pura live).

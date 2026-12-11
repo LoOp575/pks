@@ -191,13 +191,16 @@
       <button id="lqAll" style="background:#6e40c9;border-color:#8957e5"
         title="scan seluruh pair futures USDT (±5–8 menit)">🌐 SEMUA futures</button>
       <label style="font-size:12px;color:var(--muted);align-self:flex-end;padding-bottom:8px">
-        <input type="checkbox" id="lqAuto"> auto 15 mnt</label>
+        <input type="checkbox" id="lqAuto" checked> auto 15 mnt</label>
       <span id="lqStatus" style="color:var(--muted);font-size:12px;align-self:flex-end;padding-bottom:9px">— belum dijalankan —</span>
     </div>
     <div class="notes" style="margin-bottom:8px">
-      L = 0.4·SpotFlow(taker 24j) + 0.3·OIFlow(ΔOI 24j) + 0.3·Magnet(<b>proxy: funding + long/short ratio</b> — likuiditas asli itu data berbayar, jadi di sini estimasi & dilabeli) ·
-      muAdjusted = mu + λ·L · Monte Carlo GBM 1.500 jalur · <b>SIAP SHORT = EV&gt;0 ∧ P_turun≥55% ∧ L&lt;0</b> ·
-      market selalu <b>FUTURES</b> · tiap koin: klines 1h + OI + funding + LS-ratio (gratis) · SIAP SHORT dicatat ke <code>.cache/lq_signals.jsonl</code>
+      <b>GERBANG (syarat masuk):</b> Pump ≥ 0.55 — <i>Pump = 0.6·tanh(ret24/5%)⁺ + 0.4·tanh(ext-VWAP20j/4%)⁺</i> — ATAU funding ≥0.03%/interval ∧ Pump ≥0.35. Koin nggak pump → nggak dihitung.<br>
+      <b>L (bobot racikan):</b> 0.40·SpotFlow + 0.25·OIFlow + 0.35·Magnet(<b>proxy: funding + long/short ratio</b> — likuiditas asli data berbayar, jadi estimasi & dilabeli) ·
+      <b>muAdj = mu_6j + λ·L − κ·Pump</b> (κ=0.0015 — makin pump makin ditarik turun) · Monte Carlo GBM 1.500 jalur ·
+      <b>SIAP SHORT = Gerbang ∧ L&lt;0 ∧ P_turun≥55% ∧ EV&gt;0</b> · market <b>FUTURES</b> ·
+      kartu <b>TITIK SHORT</b> (JUAL pasar/limit ≥ VWAP20 · batal close &gt; high24 · acuan +horizon) ·
+      auto jalan tiap 15 mnt · log → <code>.cache/lq_signals.jsonl</code>
     </div>
     <div style="overflow-x:auto"><table class="scan" id="lqTable"></table></div>
   </section>
@@ -630,7 +633,7 @@ function lqParams() {
 
 function lqScheduleAuto() {
   if (lqAutoTimer) { clearTimeout(lqAutoTimer); lqAutoTimer = null; }
-  if ($("lqAuto").checked) lqAutoTimer = setTimeout(() => lqStart("watch"), LQ_AUTO_MS);
+  if ($("lqAuto").checked) lqAutoTimer = setTimeout(() => lqStart("all"), LQ_AUTO_MS);
 }
 
 async function lqStart(kind) {
@@ -676,7 +679,7 @@ function lqPollOn() {
 
 function lqRender(j) {
   const rank = r => r.verdict === "SIAP SHORT" ? 0
-    : r.verdict === "ERROR" ? 2 : 1;
+    : r.verdict === "ERROR" ? 3 : r.gate ? 1 : 2;
   const list = (j.results || []).slice().sort((a, b) =>
     rank(a) - rank(b) || (b.ev_pct || 0) - (a.ev_pct || 0));
   const rows = list.map(r => {
@@ -687,7 +690,10 @@ function lqRender(j) {
       <td><b>${r.symbol}</b></td>
       <td>${siap ? '<span class="tag short">SIAP SHORT</span>'
            : err ? '<span class="tag watch">ERROR</span>'
+           : r.gate ? '<span class="tag watch">gate✓</span>'
            : '<span class="tag neutral">—</span>'}</td>
+      <td style="color:${(r.pump || 0) >= 0.55 ? "var(--orange)" : "inherit"}">${r.pump != null ? r.pump.toFixed(2) : "—"}</td>
+      <td>${r.funding_avg != null ? (r.funding_avg * 100).toFixed(4) + "%" : "—"}</td>
       <td>${cell(r.L)}</td>
       <td>${cell(r.spot)}</td>
       <td>${cell(r.oi_flow)}</td>
@@ -701,13 +707,16 @@ function lqRender(j) {
       <td class="alasan">${r.error
             ? r.error
             : (r.partial && r.partial.length ? "partial: " + r.partial.join(", ")
-            : siap ? `L ${r.L} · μ ${r.mu_h}/j · σ ${r.sigma_h}/j` : "")}</td>
+            : siap ? `<b>JUAL</b> pasar ${fmtP(r.price)} · limit ≥ ${fmtP(r.vwap20)} (VWAP20) · batal close &gt; ${fmtP(r.high24)} (high24) · acuan +${r.t_hours}j · TP ${r.tp_pct}% / SL ${r.sl_pct}%`
+            : r.gate ? `gate✓ (Pump ${r.pump}) tapi ${r.L >= 0 ? "L≥0" : "P/EV belum lolos"}`
+            : "")}</td>
     </tr>`;
   }).join("");
   $("lqTable").innerHTML =
-    `<thead><tr><th>Koin</th><th>Verdict</th><th>L</th><th>Spot</th><th>OI</th>
-     <th>Magnet</th><th>P_turun</th><th>P_TP</th><th>P_SL</th><th>EV</th>
-     <th>Harga</th><th>24j</th><th>Catatan</th></tr></thead><tbody>${rows}</tbody>`;
+    `<thead><tr><th>Koin</th><th>Verdict</th><th>Pump</th><th>Funding</th><th>L</th>
+     <th>Spot</th><th>OI</th><th>Magnet</th><th>P_turun</th><th>P_TP</th><th>P_SL</th>
+     <th>EV</th><th>Harga</th><th>24j</th><th>Titik entry / catatan</th></tr></thead>
+     <tbody>${rows}</tbody>`;
 }
 
 // ---------- backtest ----------
@@ -762,10 +771,11 @@ $("lqHunt").onclick = () => lqStart("watch");
 $("lqAll").onclick = () => lqStart("all");
 $("lqAuto").addEventListener("change", () => {
   lqScheduleAuto();
-  if ($("lqAuto").checked) lqStart("watch");
+  if ($("lqAuto").checked) lqStart("all");
 });
 fetch("/api/lq/status").then(r => r.json()).then(j => {
-  if (j.ok && j.running) lqPollOn(); // lanjutkan hunt yang sedang berjalan
+  if (j.ok && j.running) lqPollOn();      // lanjutkan hunt yang sedang berjalan
+  else if ($("lqAuto").checked) lqStart("all"); // auto: langsung jalan saat buka
 }).catch(() => {});
 $("sym").addEventListener("change", e => setSymbol(e.target.value));
 $("mkt").addEventListener("change", e => { state.market = e.target.value; refresh(); });

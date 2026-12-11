@@ -42,6 +42,14 @@ OI_SCALE = 0.05       # skala normalisasi ΔOI 24 jam (5% = "besar")
 FUND_SCALE = 1e-4     # skala funding wajar (0.01%/8h = 1e-4)
 MC_PATHS = 1500       # jalur Monte Carlo
 
+# ── racikan "Pump-Fade" (diskusi user: pump/funding tinggi → titik short) ──
+PUMP_GATE = 0.55          # syarat "pump agresif"
+PUMP_GATE_FUND = 0.35     # syarat minimum pump kalau funding tinggi
+FUND_HIGH = 3e-4          # funding dianggap tinggi (0.03% per interval)
+KAPPA_DEFAULT = 0.0015    # tarikan regresi per unit Pump (per jam)
+MU_WINDOW = 6             # jam — mu pasca-pump (48j masih kebawa euforia)
+W_SPOT, W_OI, W_MAGNET = 0.40, 0.25, 0.35  # bobot L hasil racikan
+
 
 # ---------------------------------------------------------------------------#
 # Fetch (5 endpoint futures — semuanya public/gratis)
@@ -134,17 +142,34 @@ def _clamp(x: float, lo: float = -1.0, hi: float = 1.0) -> float:
 
 
 def score(raw: dict, *, tp_pct: float = 1.5, sl_pct: float = 1.0,
-          t_hours: float = 8.0, lam: float = 0.0008) -> dict:
-    """Hitung L + adjusted drift + Monte Carlo GBM → prob & EV (SHORT)."""
+          t_hours: float = 8.0, lam: float = 0.0008,
+          kappa: float = KAPPA_DEFAULT) -> dict:
+    """Hitung gerbang pump + L + adjusted drift + Monte Carlo GBM → EV (SHORT)."""
     bars = raw["bars"]
     closes = [b["close"] for b in bars]
     s0 = closes[-1]
 
-    # mu (48 jam terakhir) & sigma (168 jam) — per jam
+    # mu 6 JAM terakhir (pasca-pump) & sigma 168 jam — per jam
     rets = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes))]
-    mu_h = _mean(rets[-48:])
+    mu_h = _mean(rets[-MU_WINDOW:])
     sigma_h = math.sqrt(_mean([(r - _mean(rets)) ** 2 for r in rets[-168:]]))
     sigma_h = max(sigma_h, 1e-6)
+
+    # ── gerbang Pump-Fade: "koin sudah naik / funding tinggi" ──
+    vwap_num = sum((b["high"] + b["low"] + b["close"]) / 3 * b.get("volume", 0.0)
+                   for b in bars[-20:])
+    vwap_den = sum(b.get("volume", 0.0) for b in bars[-20:])
+    vwap20 = (vwap_num / vwap_den) if vwap_den > 0 else s0
+    high24 = max(b["high"] for b in bars[-24:])
+    ret24 = (closes[-1] / closes[-25] - 1.0) if len(closes) >= 25 else 0.0
+    ext = (s0 / vwap20 - 1.0) if vwap20 > 0 else 0.0
+    pump = (0.6 * max(0.0, math.tanh(ret24 / 0.05))
+            + 0.4 * max(0.0, math.tanh(ext / 0.04)))
+    fund = raw.get("funding") or []
+    fund_avg = (_mean([float(f.get("fundingRate", 0) or 0) for f in fund])
+                if fund else 0.0)
+    gate = bool(pump >= PUMP_GATE
+                or (fund_avg >= FUND_HIGH and pump >= PUMP_GATE_FUND))
 
     # SpotFlow 24h: 2·takerShare − 1 ∈ [−1, 1]  (spot flow gt)
     tb = sum(b.get("takerBuyQuote", 0.0) for b in bars[-24:])
@@ -164,9 +189,7 @@ def score(raw: dict, *, tp_pct: float = 1.5, sl_pct: float = 1.0,
 
     # LiquidationMagnet PROXY (data liq asli tidak gratis):
     # funding tinggi + long menumpuk → long di bawah dominan → magnet < 0
-    fund = raw.get("funding") or []
-    fund_s = math.tanh(_mean([float(f.get("fundingRate", 0) or 0)
-                              for f in fund]) / FUND_SCALE) if fund else 0.0
+    fund_s = math.tanh(fund_avg / FUND_SCALE)
     g = raw.get("g_ls") or []
     t_ = raw.get("t_ls") or []
     g_s = math.tanh(float(g[-1].get("longShortRatio", 1)) - 1.0) if g else 0.0
@@ -174,9 +197,9 @@ def score(raw: dict, *, tp_pct: float = 1.5, sl_pct: float = 1.0,
     crowd_long = _clamp((fund_s + g_s + t_s) / 3.0)
     magnet = -crowd_long
 
-    # L dan drift disesuaikan (rumus gt 1 & 3)
-    L = 0.4 * spot + 0.3 * oi_flow + 0.3 * magnet
-    mu_adj = mu_h + lam * L
+    # L (bobot racikan: 0.40 spot / 0.25 OI / 0.35 magnet) + drift sadar pump
+    L = W_SPOT * spot + W_OI * oi_flow + W_MAGNET * magnet
+    mu_adj = mu_h + lam * L - kappa * pump
 
     # Monte Carlo GBM (rumus gt 4) — terminal, sesuai README
     rnd = random.Random(raw["symbol"])
@@ -200,7 +223,9 @@ def score(raw: dict, *, tp_pct: float = 1.5, sl_pct: float = 1.0,
     # EV (rumus gt 5) — gain/loss dalam pecahan harga
     ev = p_tp * tp - p_sl * sl
 
-    verdict = "SIAP SHORT" if (ev > 0 and p_down >= MIN_P_DOWN and L < 0) else "—"
+    verdict = ("SIAP SHORT"
+               if (gate and L < 0 and p_down >= MIN_P_DOWN and ev > 0)
+               else "—")
     return {
         "symbol": raw["symbol"], "price": s0,
         "change24": (closes[-1] / closes[-25] - 1.0) if len(closes) >= 25 else 0.0,
@@ -209,8 +234,10 @@ def score(raw: dict, *, tp_pct: float = 1.5, sl_pct: float = 1.0,
         "mu_h": round(mu_h, 6), "sigma_h": round(sigma_h, 6),
         "p_down": round(p_down, 4), "p_tp": round(p_tp, 4), "p_sl": round(p_sl, 4),
         "ev_pct": round(ev * 100, 4), "verdict": verdict,
+        "pump": round(pump, 4), "gate": gate, "funding_avg": fund_avg,
+        "ret24": ret24, "ext": ext, "vwap20": vwap20, "high24": high24,
         "tp_pct": tp_pct, "sl_pct": sl_pct, "t_hours": t_hours, "lam": lam,
-        "partial": raw.get("partial", []),
+        "kappa": kappa, "partial": raw.get("partial", []),
     }
 
 
@@ -230,9 +257,33 @@ def selftest() -> None:
     # deterministik: raw sama → hasil sama (MC di-seed per simbol)
     r2 = score(raw, tp_pct=1.5, sl_pct=1.0, t_hours=8.0, lam=0.0008)
     assert r == r2, "MC harus deterministik"
-    # λ besar positif → L<0 menekan drift → P_turun naik (efek mekanis)
-    r3 = score(raw, tp_pct=1.5, sl_pct=1.0, t_hours=8.0, lam=0.02)
-    assert r3["p_down"] >= r["p_down"] - 1e-9 or raw["symbol"]  # arah lemah ok
+    # κ besar → mu_adj turun → P_turun naik (monoton, MC di-seed sama)
+    r3 = score(raw, tp_pct=1.5, sl_pct=1.0, t_hours=8.0, kappa=0.02)
+    assert r3["p_down"] >= r["p_down"], (r3["p_down"], r["p_down"])
+    # gerbang pump: +8% dalam 24 jam → lolos
+    raw_p = demo_raw("PUMPUSDT", seed=11)
+    n = len(raw_p["bars"])
+    for i in range(n - 24, n):
+        for k in ("open", "high", "low", "close"):
+            raw_p["bars"][i][k] *= 1.08
+    rp = score(raw_p)
+    assert rp["pump"] >= PUMP_GATE and rp["gate"] is True, rp["pump"]
+    # funding tinggi (0.05%) + pump sedang (+4%) → tetap lolos gerbang
+    raw_f = demo_raw("FUNDUSDT", seed=13)
+    m = len(raw_f["bars"])
+    for i in range(m - 12, m):
+        for k in ("open", "high", "low", "close"):
+            raw_f["bars"][i][k] *= 1.04
+    raw_f["funding"] = [{"fundingRate": 0.0005}] * 4
+    rf = score(raw_f)
+    assert rf["gate"] is True and rf["pump"] < PUMP_GATE, (rf["pump"], rf["gate"])
+    # harga datar total → gerbang tertutup, verdict "—"
+    raw_s = demo_raw("FLATUSDT", seed=17)
+    px = raw_s["bars"][0]["close"]
+    for b in raw_s["bars"]:
+        b["open"] = b["high"] = b["low"] = b["close"] = px
+    rs = score(raw_s)
+    assert rs["gate"] is False and rs["verdict"] == "—", (rs["gate"], rs["verdict"])
     # partial: bahan hilang → komponen netral, tetap jalan
     raw_bad = demo_raw("XRPUSDT", seed=9)
     raw_bad["oi"], raw_bad["funding"] = [], []
