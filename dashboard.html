@@ -6,23 +6,39 @@
 <title>FP5M — Dashboard Analisis</title>
 <style>
   :root {
-    --bg: #0d1117; --panel: #161b22; --border: #30363d; --text: #e6edf3;
-    --muted: #8b949e; --green: #2ebd85; --red: #e34d59; --yellow: #f0b90b;
-    --blue: #58a6ff; --orange: #f0883e;
+    --bg: #0a0e14; --panel: #12171f; --panel2: #171d27; --border: #232b36;
+    --text: #e8edf4; --muted: #8b96a5;
+    --green: #3fb984; --red: #e5534b; --yellow: #d9a01f;
+    --blue: #58a6ff; --orange: #e0823d; --accent: #6e7dff;
   }
   * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
   body { margin: 0; background: var(--bg); color: var(--text);
-         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+         font: 14px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
   header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-           padding: 12px 16px; background: var(--panel);
-           border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; }
-  header h1 { font-size: 16px; margin: 0 12px 0 0; color: var(--yellow); letter-spacing: 1px; }
-  input, select, button { background: #0d1117; color: var(--text);
-    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
-  button { cursor: pointer; background: #21262d; }
+           padding: 10px 16px; background: rgba(18, 23, 31, .92);
+           backdrop-filter: blur(6px);
+           border-bottom: 1px solid var(--border);
+           position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 15px; margin: 0 14px 0 0; font-weight: 800;
+              letter-spacing: .12em; color: var(--text); }
+  header h1::after { content: ""; display: inline-block; width: 7px; height: 7px;
+              margin-left: 9px; border-radius: 50%; background: var(--accent);
+              vertical-align: middle; }
+  .nav { display: flex; gap: 2px; }
+  .nav a { color: var(--muted); text-decoration: none; font-size: 12px;
+           padding: 5px 10px; border-radius: 6px; white-space: nowrap; }
+  .nav a:hover { color: var(--text); background: var(--panel2); }
+  input, select, button { background: #0d1219; color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px;
+    font-size: 13px; font-family: inherit; }
+  input:focus, select:focus { outline: none; border-color: var(--accent);
+    box-shadow: 0 0 0 3px #6e7dff33; }
+  button { cursor: pointer; background: var(--panel2); }
   button:hover { border-color: var(--muted); }
   button.primary { background: #238636; border-color: #2ea043; }
-  .chip { padding: 4px 9px; border-radius: 14px; background: #21262d;
+  button.primary:hover { border-color: #3fb956; }
+  .chip { padding: 4px 9px; border-radius: 14px; background: var(--panel2);
           border: 1px solid var(--border); cursor: pointer; font-size: 12px; }
   .chip:hover { border-color: var(--muted); }
   .badge { padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 700; }
@@ -39,13 +55,17 @@
                  padding: 9px 16px; font-size: 13.5px; border-bottom: 1px solid #9a5cb8; }
   #shortBanner button { margin-left: 12px; padding: 1px 9px; font-size: 12px;
                         background: transparent; border: 1px solid #f3e5ff66; color: #f3e5ff; }
-  main { display: grid; grid-template-columns: 340px 1fr; gap: 12px; padding: 12px 16px; }
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 14px;
+         padding: 16px 18px; }
   .panel { background: var(--panel); border: 1px solid var(--border);
-           border-radius: 10px; padding: 14px; }
-  .panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
-              color: var(--muted); margin: 0 0 10px; }
+           border-radius: 12px; padding: 16px 18px; }
+  section[id] { scroll-margin-top: 62px; }
+  .panel h2 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .1em;
+              color: var(--muted); font-weight: 700;
+              margin: 0 0 12px; padding-bottom: 8px;
+              border-bottom: 1px solid var(--border); }
   .card { border-radius: 10px; padding: 14px; border: 2px solid var(--border);
-          background: #0d1117; }
+          background: #0d1219; }
   .card.long  { border-color: var(--green); }
   .card.short { border-color: var(--red); }
   .card .verdict { font-size: 22px; font-weight: 800; margin-bottom: 6px; }
@@ -53,19 +73,20 @@
   .card.short .verdict { color: var(--red); }
   .card.flat .verdict  { color: var(--muted); font-size: 17px; }
   .kv { display: flex; justify-content: space-between; padding: 4px 0;
-        border-bottom: 1px dashed #21262d; font-size: 13px; }
+        border-bottom: 1px dashed #1f2732; font-size: 13px; }
   .kv:last-child { border-bottom: 0; }
   .kv b { font-variant-numeric: tabular-nums; }
   .reasons { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
   .reasons li { padding: 3px 0; color: var(--muted); }
-  .reasons li.ok::before { content: "✓ "; color: var(--green); }
-  .reasons li.no::before { content: "✗ "; color: var(--red); }
+  .reasons li.ok::before { content: "\2713 "; color: var(--green); }
+  .reasons li.no::before { content: "\2717 "; color: var(--red); }
   .big { font-size: 17px; font-weight: 700; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .tag { font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 700; }
+  .tag { font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 700;
+         display: inline-block; }
   .tag.long { background: #1f6f3f; color: #d3ffd8; }
   .tag.short { background: #7a2430; color: #ffd7da; }
-  .tag.neutral { background: #30363d; color: var(--muted); }
+  .tag.neutral { background: #2a323d; color: var(--muted); }
   .tag.watch { background: #7a4a12; color: #ffe3b3; }
   .tag.danger { background: #8a1b2f; color: #ffe0e4; }
   .zones { display: flex; height: 22px; border-radius: 6px; overflow: hidden;
@@ -79,7 +100,7 @@
   .metric .m-val.bad  { color: var(--red); }
   .metric .m-val.warn { color: var(--orange); }
   .notes { font-size: 12px; color: var(--muted); margin-top: 10px; }
-  .notes div { padding: 3px 0; border-top: 1px solid #21262d; }
+  .notes div { padding: 3px 0; border-top: 1px solid #1f2732; }
   .chartwrap { position: relative; }
   canvas { width: 100%; display: block; }
   #tip { position: absolute; pointer-events: none; display: none; z-index: 4;
@@ -91,22 +112,30 @@
                padding: 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5;
                color: #c9d1d9; }
   table.scan { width: 100%; border-collapse: collapse; margin-top: 8px; }
-  table.scan th { color: var(--muted); font-size: 11px; text-transform: uppercase;
-                  letter-spacing: .05em; text-align: left; padding: 6px 8px;
-                  border-bottom: 1px solid var(--border); white-space: nowrap; }
-  table.scan td { padding: 7px 8px; border-bottom: 1px solid #21262d;
+  table.scan th { color: var(--muted); font-size: 10.5px; text-transform: uppercase;
+                  letter-spacing: .06em; text-align: left; padding: 8px 10px;
+                  background: var(--panel2); border-bottom: 1px solid var(--border);
+                  white-space: nowrap; }
+  table.scan td { padding: 8px 10px; border-bottom: 1px solid #1c232d;
                   font-size: 13px; font-variant-numeric: tabular-nums; }
+  table.scan tbody tr:hover { background: #1a212b; }
+  table.scan tbody tr:nth-child(even):not(.s-long):not(.s-short):not(.s-err)
+    { background: #141a23; }
   table.scan tr.s-long  { background: #1f6f3330; }
   table.scan tr.s-short { background: #7a243030; }
   table.scan tr.s-err   { opacity: .6; }
   td.alasan { color: var(--muted); font-size: 12px; max-width: 460px; }
-  .bt-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin-bottom: 10px; }
-  .bt-form label { font-size: 11px; color: var(--muted); display: block; margin-bottom: 3px; }
-  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid #fff;
-          border-top-color: transparent; border-radius: 50%; animation: r .8s linear infinite; }
+  .bt-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: end;
+             margin-bottom: 10px; }
+  .bt-form label { font-size: 11px; color: var(--muted); display: block;
+                   margin-bottom: 3px; }
+  .spin { display: inline-block; width: 12px; height: 12px;
+          border: 2px solid var(--muted); border-top-color: transparent;
+          border-radius: 50%; animation: r .8s linear infinite; }
   @keyframes r { to { transform: rotate(360deg); } }
   footer { color: var(--muted); font-size: 11.5px; padding: 4px 16px 16px; }
-  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; }
+                              .nav { display: none; } }
 </style>
 </head>
 <body>
@@ -119,6 +148,11 @@
     <span class="chip">XRPUSDT</span>
   </div>
   <span class="badge live" id="src">…</span>
+  <nav class="nav">
+    <a href="#sec-card">Kartu</a><a href="#sec-scanner">Scanner</a>
+    <a href="#sec-lq">gt LQ</a><a href="#sec-short">Short LQ</a>
+    <a href="#sec-demo">Demo</a><a href="#sec-backtest">Backtest</a>
+  </nav>
   <span class="grow"></span>
   <label style="font-size:12px;color:var(--muted)"><input type="checkbox" id="auto" checked> auto 60s</label>
   <button id="btnRefresh" class="primary">↻ Refresh</button>
@@ -129,7 +163,7 @@
 
 <main>
   <!-- KARTU SINYAL -->
-  <section class="panel">
+  <section class="panel" id="sec-card">
     <h2>Kartu Sinyal (eksekusi manual)</h2>
     <div class="card flat" id="card"><div class="verdict">memuat…</div></div>
     <div class="notes" id="econ"></div>
@@ -167,7 +201,7 @@
   </section>
 
   <!-- SCANNER -->
-  <section class="panel full">
+  <section class="panel full" id="sec-scanner">
     <h2>Scanner siap-entry — koin mana yang kartunya lagi muncul?</h2>
     <div class="bt-form">
       <div style="flex:1;min-width:340px"><label>watchlist (pisah koma, maks 30 koin)</label>
@@ -187,8 +221,8 @@
   </section>
 
   <!-- LQ-SHORT HUNTER -->
-  <section class="panel full">
-    <h2>🦅 LQ-SHORT HUNTER — koin lelah / siap short (rumus gt · futures · intraday)</h2>
+  <section class="panel full" id="sec-lq">
+    <h2>LQ-SHORT HUNTER — koin lelah / siap short (rumus gt · futures · intraday)</h2>
     <div class="bt-form">
       <div><label>TP %</label><input id="lqTp" type="number" step="0.1" value="1.5" style="width:66px" title="opsional: 0 = auto ATR"></div>
       <div><label>SL %</label><input id="lqSl" type="number" step="0.1" value="1.0" style="width:66px" title="opsional: 0 = auto ATR"></div>
@@ -215,8 +249,8 @@
   </section>
 
   <!-- SHORT LQ -->
-  <section class="panel full">
-    <h2>⚡ SHORT LQ — Monte Carlo short (futures · swing berhari-hari)</h2>
+  <section class="panel full" id="sec-short">
+    <h2>SHORT LQ — Monte Carlo short (futures · swing berhari-hari)</h2>
     <div class="bt-form">
       <div><label>TP %</label><input id="slqTp" type="number" step="0.1" value="5" style="width:66px"></div>
       <div><label>SL %</label><input id="slqSl" type="number" step="0.1" value="3" style="width:66px"></div>
@@ -244,8 +278,8 @@
   </section>
 
   <!-- DEMO DESK -->
-  <section class="panel full">
-    <h2>📊 DEMO TRADE — akun kertas $1.100 (bukan uang asli · bukan eksekusi beneran)</h2>
+  <section class="panel full" id="sec-demo">
+    <h2>DEMO TRADE — akun kertas $1.100 (bukan uang asli · bukan eksekusi beneran)</h2>
     <div class="row" style="gap:26px;margin-bottom:10px;flex-wrap:wrap" id="paperAcct">
       <span style="color:var(--muted);font-size:13px">memuat…</span>
     </div>
@@ -264,7 +298,7 @@
   </section>
 
   <!-- BACKTEST -->
-  <section class="panel full">
+  <section class="panel full" id="sec-backtest">
     <h2>Backtest (walk-forward, tanpa lookahead)</h2>
     <div class="bt-form">
       <div><label>hari</label><input id="btDays" type="number" value="30" min="5" max="90" style="width:70px"></div>
@@ -911,7 +945,11 @@ function renderPaper(j) {
 
   const open = (j.positions || [])
     .concat((j.orders || []).map(o => Object.assign({}, o, { pending: true })));
-  $("paperOpen").innerHTML = open.length ? open.map(p => {
+  const srcName = s => ({ lq: "gt", short: "short", fp5m: "fp5m" })[s] || s;
+  const openHead = `<thead><tr><th>Koin</th><th>Side</th><th>Sumber</th>
+    <th>Entry</th><th>Harga</th><th>uPnL</th><th>TP</th><th>SL</th>
+    <th>Sisa</th></tr></thead>`;
+  $("paperOpen").innerHTML = openHead + "<tbody>" + (open.length ? open.map(p => {
     const isPend = !!p.pending;
     const live = isPend ? null : (p.lastPrice || p.entry);
     const sign = p.side === "LONG" ? 1 : -1;
@@ -924,32 +962,36 @@ function renderPaper(j) {
     return `<tr class="${p.side === "LONG" ? "s-long" : "s-short"}">
       <td><b>${p.symbol}</b></td>
       <td>${p.side}</td>
-      <td>${({ lq: "gt", short: "short", fp5m: "fp5m" })[p.source] || p.source}</td>
+      <td>${srcName(p.source)}</td>
       <td>${isPend ? `limit ${p.side === "LONG" ? "\u2264" : "\u2265"} ${fmtP(p.limit)}` : fmtP(p.entry)}</td>
       <td>${isPend ? "\u2014" : fmtP(live)}</td>
       <td>${isPend ? '<span class="tag watch">PENDING</span>'
            : `<b style="color:${upnl >= 0 ? "var(--green)" : "var(--red)"}">${fmtUSD(upnl)}</b> (${pctR >= 0 ? "+" : ""}${pctR.toFixed(2)}%)`}</td>
-      <td>${isPend ? `hangus s/d ${fmtT(p.deadlineMs)}`
-           : (p.tp ? `TP ${fmtP(p.tp)} \u00b7 SL ${fmtP(p.sl)} \u00b7 ` : "") + `sisa ${mm}:${ss}`}</td>
+      <td>${p.tp ? fmtP(p.tp) : "\u2014"}</td>
+      <td>${p.sl ? fmtP(p.sl) : "\u2014"}</td>
+      <td>${mm}:${ss}</td>
     </tr>`;
-  }).join("") : `<tr><td colspan="7" style="color:var(--muted);text-align:center">belum ada posisi \u2014 auto-trade menunggu sinyal</td></tr>`;
+  }).join("") : `<tr><td colspan="9" style="color:var(--muted);text-align:center">belum ada posisi \u2014 auto-trade menunggu sinyal</td></tr>`) + "</tbody>";
 
-  $("paperHist").innerHTML = (j.history || []).length
-    ? j.history.map(h => {
-        const cls = h.reason === "LIMIT-BATAL" ? "" : h.pnl >= 0 ? "s-long" : "s-short";
-        const tag = h.reason === "LIMIT-BATAL" ? "neutral"
-          : (h.reason === "TP" || h.pnl > 0) ? "long" : "short";
+  const hist = (j.history || []).filter(h => h.reason !== "LIMIT-BATAL");
+  const histHead = `<thead><tr><th>Waktu</th><th>Koin</th><th>Side</th>
+    <th>Sumber</th><th>Alasan</th><th>Entry \u2192 Exit</th><th>PnL</th>
+    </tr></thead>`;
+  $("paperHist").innerHTML = histHead + "<tbody>" + (hist.length
+    ? hist.map(h => {
+        const cls = h.pnl >= 0 ? "s-long" : "s-short";
+        const tag = (h.reason === "TP" || h.pnl > 0) ? "long" : "short";
         return `<tr class="${cls}">
           <td>${fmtT(h.closedAt)}</td>
           <td><b>${h.symbol}</b></td>
           <td>${h.side}</td>
-          <td>${({ lq: "gt", short: "short", fp5m: "fp5m" })[h.source] || h.source}</td>
+          <td>${srcName(h.source)}</td>
           <td><span class="tag ${tag}">${h.reason}</span></td>
           <td>${h.entry != null ? fmtP(h.entry) + " \u2192 " + fmtP(h.exit) : "\u2014"}</td>
           <td style="color:${h.pnl >= 0 ? "var(--green)" : "var(--red)"}">${fmtUSD(h.pnl)}</td>
         </tr>`;
       }).join("")
-    : `<tr><td colspan="7" style="color:var(--muted);text-align:center">riwayat kosong \u2014 nunggu trade pertama</td></tr>`;
+    : `<tr><td colspan="7" style="color:var(--muted);text-align:center">riwayat kosong \u2014 nunggu trade pertama</td></tr>`) + "</tbody>";
 }
 
 $("paperAuto").addEventListener("change", e =>
